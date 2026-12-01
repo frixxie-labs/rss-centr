@@ -3029,12 +3029,12 @@ dependencies = [
 name = "rss-centr-core"
 version = "0.1.0"
 dependencies = [
- "anyhow",
  "chrono",
  "quickcheck",
  "reqwest",
  "serde",
  "serde_json",
+ "thiserror 2.0.21",
  "tokio",
  "utoipa",
 ]

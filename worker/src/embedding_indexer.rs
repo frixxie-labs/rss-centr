@@ -175,7 +175,7 @@ struct OllamaEmbedder {
 
 impl DocumentEmbedder for OllamaEmbedder {
     async fn embed(&self, model: &str, inputs: &[String]) -> Result<Vec<Vec<f32>>> {
-        ollama::embed(&self.http, &self.ollama_url, model, inputs, None).await
+        Ok(ollama::embed(&self.http, &self.ollama_url, model, inputs, None).await?)
     }
 }
 

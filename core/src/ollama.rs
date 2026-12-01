@@ -1,9 +1,36 @@
 //! Minimal client for Ollama's `/api/embed` endpoint.
 
-use anyhow::{Context, Result, anyhow, bail};
 use serde::{Deserialize, Serialize};
+use thiserror::Error;
 
 use crate::semantic::normalize;
+
+/// A failure calling Ollama or validating the vectors it returned.
+#[derive(Debug, Error)]
+pub enum EmbedError {
+    #[error("failed to call Ollama embed endpoint at {url}")]
+    Request { url: String, source: reqwest::Error },
+    #[error("failed to read Ollama embed response")]
+    ReadBody(#[source] reqwest::Error),
+    #[error("Ollama embed with model {model} failed with status {status}: {body}")]
+    HttpStatus {
+        model: String,
+        status: reqwest::StatusCode,
+        body: String,
+    },
+    #[error("failed to decode Ollama embed response")]
+    Decode(#[from] serde_json::Error),
+    #[error("Ollama returned {actual} embeddings for {expected} inputs")]
+    Count { expected: usize, actual: usize },
+    #[error("embedding {index} has dimension {actual} but expected {expected}")]
+    Dimension {
+        index: usize,
+        expected: usize,
+        actual: usize,
+    },
+    #[error("embedding {index} is empty or degenerate")]
+    Degenerate { index: usize },
+}
 
 #[derive(Debug, Serialize)]
 struct EmbedRequest<'a> {
@@ -29,7 +56,7 @@ pub async fn embed(
     model: &str,
     inputs: &[String],
     keep_alive: Option<&str>,
-) -> Result<Vec<Vec<f32>>> {
+) -> Result<Vec<Vec<f32>>, EmbedError> {
     if inputs.is_empty() {
         return Ok(Vec::new());
     }
@@ -44,42 +71,43 @@ pub async fn embed(
         })
         .send()
         .await
-        .with_context(|| format!("failed to call Ollama embed endpoint at {url}"))?;
+        .map_err(|source| EmbedError::Request { url, source })?;
 
     let status = response.status();
-    let body = response
-        .text()
-        .await
-        .context("failed to read Ollama embed response")?;
+    let body = response.text().await.map_err(EmbedError::ReadBody)?;
     if !status.is_success() {
-        bail!("Ollama embed with model {model} failed with status {status}: {body}");
+        return Err(EmbedError::HttpStatus {
+            model: model.to_owned(),
+            status,
+            body,
+        });
     }
     parse_embed_response(&body, inputs.len())
 }
 
 /// Validate and normalize an Ollama embed response body.
-pub fn parse_embed_response(body: &str, expected: usize) -> Result<Vec<Vec<f32>>> {
-    let response: EmbedResponse =
-        serde_json::from_str(body).context("failed to decode Ollama embed response")?;
+pub fn parse_embed_response(body: &str, expected: usize) -> Result<Vec<Vec<f32>>, EmbedError> {
+    let response: EmbedResponse = serde_json::from_str(body)?;
     if response.embeddings.len() != expected {
-        bail!(
-            "Ollama returned {} embeddings for {expected} inputs",
-            response.embeddings.len()
-        );
+        return Err(EmbedError::Count {
+            expected,
+            actual: response.embeddings.len(),
+        });
     }
     let dimension = response.embeddings.first().map_or(0, Vec::len);
     response
         .embeddings
         .iter()
         .enumerate()
-        .map(|(i, vector)| {
+        .map(|(index, vector)| {
             if vector.len() != dimension {
-                bail!(
-                    "embedding {i} has dimension {} but expected {dimension}",
-                    vector.len()
-                );
+                return Err(EmbedError::Dimension {
+                    index,
+                    expected: dimension,
+                    actual: vector.len(),
+                });
             }
-            normalize(vector).ok_or_else(|| anyhow!("embedding {i} is empty or degenerate"))
+            normalize(vector).ok_or(EmbedError::Degenerate { index })
         })
         .collect()
 }
@@ -142,19 +170,39 @@ mod tests {
     #[test]
     fn parse_rejects_wrong_count() {
         let err = parse_embed_response(r#"{"embeddings":[[1,0]]}"#, 2).unwrap_err();
-        assert!(err.to_string().contains("1 embeddings for 2 inputs"));
+        assert!(matches!(
+            err,
+            EmbedError::Count {
+                expected: 2,
+                actual: 1
+            }
+        ));
     }
 
     #[test]
     fn parse_rejects_inconsistent_dimensions() {
-        assert!(parse_embed_response(r#"{"embeddings":[[1,0],[1,0,0]]}"#, 2).is_err());
+        assert!(matches!(
+            parse_embed_response(r#"{"embeddings":[[1,0],[1,0,0]]}"#, 2),
+            Err(EmbedError::Dimension {
+                index: 1,
+                expected: 2,
+                actual: 3
+            })
+        ));
     }
 
     #[test]
     fn parse_rejects_degenerate_vectors_and_bad_json() {
-        assert!(parse_embed_response(r#"{"embeddings":[[0,0]]}"#, 1).is_err());
-        assert!(parse_embed_response(r#"{"embeddings":[[]]}"#, 1).is_err());
-        assert!(parse_embed_response("not json", 1).is_err());
+        for body in [r#"{"embeddings":[[0,0]]}"#, r#"{"embeddings":[[]]}"#] {
+            assert!(matches!(
+                parse_embed_response(body, 1),
+                Err(EmbedError::Degenerate { index: 0 })
+            ));
+        }
+        assert!(matches!(
+            parse_embed_response("not json", 1),
+            Err(EmbedError::Decode(_))
+        ));
     }
 
     #[tokio::test]
