@@ -204,7 +204,12 @@ mod tests {
             "feed update lease conflict simulated storage failure",
             "no feed found simulated storage failure",
         ] {
-            let error = map_queue_error(FeedQueueError::Storage(anyhow::anyhow!(message)));
+            let error = map_queue_error(FeedQueueError::Storage(
+                crate::storage::StorageError::Database {
+                    context: message.to_string(),
+                    source: sqlx::Error::PoolTimedOut,
+                },
+            ));
             assert_eq!(error.status, StatusCode::INTERNAL_SERVER_ERROR);
         }
     }

@@ -11,7 +11,9 @@ pub use centroids::{Centroids, EmbeddingCentroids};
 pub(crate) use config::SearchConfig;
 pub use config::{DEFAULT_EMBED_KEEP_ALIVE, DEFAULT_EMBED_MODEL, DEFAULT_MIN_SIMILARITY};
 use embedder::OllamaQueryEmbedder;
-pub use embedder::{CachingEmbedder, EmbedFuture, QUERY_CACHE_CAPACITY, QueryEmbedder};
+pub use embedder::{
+    CachingEmbedder, EmbedFuture, QUERY_CACHE_CAPACITY, QueryEmbedError, QueryEmbedder,
+};
 pub(crate) use items::{LatestItemsQuery, SearchError, SearchMode, search_items};
 pub use timings::{SearchCounts, SearchStage, SearchTimings};
 

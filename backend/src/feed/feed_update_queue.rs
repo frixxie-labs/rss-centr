@@ -2,7 +2,7 @@ mod domain;
 
 pub use domain::FeedQueueError;
 
-use anyhow::{Context, Result};
+use crate::storage::{DbContext, Result};
 use chrono::{DateTime, Utc};
 use rss_centr_core::feed_update_queue::{
     CompleteFeedUpdateRequest, CompleteFeedUpdateResult, DequeuedFeedUpdate,
@@ -51,7 +51,7 @@ pub async fn enqueue_feed_now(
     )
     .fetch_optional(executor)
     .await
-    .with_context(|| format!("failed to enqueue feed update for feed_id={feed_id}"))?;
+    .db_context(|| format!("failed to enqueue feed update for feed_id={feed_id}"))?;
 
     match is_enabled {
         None => Err(FeedQueueError::FeedNotFound { feed_id }),
@@ -116,7 +116,7 @@ pub async fn dequeue_due_feeds(
     )
     .fetch_all(pool)
     .await
-    .with_context(|| {
+    .db_context(|| {
         format!(
             "failed to dequeue due feed updates with limit={limit} lease_seconds={lease_seconds}"
         )
@@ -135,7 +135,7 @@ pub async fn complete_feed_update(
     let mut tx = pool
         .begin()
         .await
-        .with_context(|| format!("failed to begin feed update completion for feed_id={feed_id}"))?;
+        .db_context(|| format!("failed to begin feed update completion for feed_id={feed_id}"))?;
 
     ensure_current_lease(&mut tx, feed_id, &request.lease_token).await?;
 
@@ -184,9 +184,9 @@ pub async fn complete_feed_update(
     )
     .await?;
 
-    tx.commit().await.with_context(|| {
-        format!("failed to commit feed update completion for feed_id={feed_id}")
-    })?;
+    tx.commit()
+        .await
+        .db_context(|| format!("failed to commit feed update completion for feed_id={feed_id}"))?;
 
     Ok(CompleteFeedUpdateResult {
         inserted_items,
@@ -203,7 +203,7 @@ pub async fn fail_feed_update(
     let mut tx = pool
         .begin()
         .await
-        .with_context(|| format!("failed to begin feed update failure for feed_id={feed_id}"))?;
+        .db_context(|| format!("failed to begin feed update failure for feed_id={feed_id}"))?;
 
     ensure_current_lease(&mut tx, feed_id, &request.lease_token).await?;
     let current = read_feed_poll_interval(&mut tx, feed_id).await?;
@@ -229,7 +229,7 @@ pub async fn fail_feed_update(
 
     tx.commit()
         .await
-        .with_context(|| format!("failed to commit feed update failure for feed_id={feed_id}"))?;
+        .db_context(|| format!("failed to commit feed update failure for feed_id={feed_id}"))?;
 
     Ok(FailedFeedUpdateResult { next_due_at })
 }
@@ -268,7 +268,7 @@ async fn release_lease(
     )
     .execute(&mut **tx)
     .await
-    .with_context(|| format!("failed to reschedule feed update for feed_id={feed_id}"))?;
+    .db_context(|| format!("failed to reschedule feed update for feed_id={feed_id}"))?;
 
     if result.rows_affected() == 0 {
         return Err(FeedQueueError::LeaseConflict { feed_id });
@@ -295,7 +295,7 @@ async fn ensure_current_lease(
     )
     .fetch_optional(&mut **tx)
     .await
-    .with_context(|| format!("failed to verify feed update lease for feed_id={feed_id}"))?;
+    .db_context(|| format!("failed to verify feed update lease for feed_id={feed_id}"))?;
 
     if row.is_none() {
         return Err(FeedQueueError::LeaseConflict { feed_id });
@@ -344,7 +344,7 @@ async fn touch_feed_success_in_tx(
     )
     .execute(&mut **tx)
     .await
-    .with_context(|| format!("failed to update feed success for feed_id={feed_id}"))?;
+    .db_context(|| format!("failed to update feed success for feed_id={feed_id}"))?;
 
     if result.rows_affected() == 0 {
         return Err(FeedQueueError::FeedNotFound { feed_id });
@@ -373,7 +373,7 @@ async fn touch_feed_failure_in_tx(
     )
     .execute(&mut **tx)
     .await
-    .with_context(|| format!("failed to update feed failure for feed_id={feed_id}"))?;
+    .db_context(|| format!("failed to update feed failure for feed_id={feed_id}"))?;
 
     if result.rows_affected() == 0 {
         return Err(FeedQueueError::FeedNotFound { feed_id });
@@ -397,7 +397,7 @@ async fn read_feed_poll_interval(
     )
     .fetch_optional(&mut **tx)
     .await
-    .with_context(|| format!("failed to read feed poll interval for feed_id={feed_id}"))?;
+    .db_context(|| format!("failed to read feed poll interval for feed_id={feed_id}"))?;
 
     let Some(row) = row else {
         return Err(FeedQueueError::FeedNotFound { feed_id });

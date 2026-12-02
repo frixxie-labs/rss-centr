@@ -14,6 +14,7 @@ use crate::{
 };
 
 use super::error::HandlerError;
+use crate::storage::{DbContext, StorageError};
 
 type FeedState = State<PgPool>;
 
@@ -126,8 +127,12 @@ pub async fn update_feed_enabled(
     Json(body): Json<UpdateFeedEnabled>,
 ) -> Result<String, HandlerError> {
     let pool = app_state;
-    let db_error = |e: anyhow::Error| HandlerError::from_db(e, "Failed to update feed");
-    let mut tx = pool.begin().await.map_err(|e| db_error(e.into()))?;
+    let db_error = |e: StorageError| HandlerError::from_db(e, "Failed to update feed");
+    let mut tx = pool
+        .begin()
+        .await
+        .db_context(|| "failed to begin feed update")
+        .map_err(db_error)?;
     feed_subscription::set_feed_enabled(&mut *tx, feed_id, body.is_enabled)
         .await
         .map_err(db_error)?;
@@ -138,7 +143,10 @@ pub async fn update_feed_enabled(
             .map_err(|e| HandlerError::from_feed_queue(e, "Failed to enqueue feed update"))?;
     }
 
-    tx.commit().await.map_err(|e| db_error(e.into()))?;
+    tx.commit()
+        .await
+        .db_context(|| "failed to commit feed update")
+        .map_err(db_error)?;
     Ok("OK".to_string())
 }
 

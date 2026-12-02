@@ -1,7 +1,8 @@
 use std::{error::Error, fmt};
 
 use axum::{http::StatusCode, response::IntoResponse};
-use sqlx::Error as SqlxError;
+
+use crate::storage::StorageError;
 
 #[derive(Debug, Clone)]
 pub struct HandlerError {
@@ -31,9 +32,9 @@ impl HandlerError {
     }
 
     /// Log a storage error and map it to not found or an internal error.
-    pub fn from_db(err: anyhow::Error, internal_message: impl Into<String>) -> Self {
-        tracing::warn!("failed with error: {err:#}");
-        if is_not_found_error(&err) {
+    pub fn from_db(err: StorageError, internal_message: impl Into<String>) -> Self {
+        tracing::warn!(error = ?err, "storage operation failed");
+        if err.is_not_found() {
             return Self::not_found(err.to_string());
         }
 
@@ -46,7 +47,7 @@ impl HandlerError {
     ) -> Self {
         use crate::feed::feed_update_queue::FeedQueueError;
 
-        tracing::warn!("failed with error: {error:#}");
+        tracing::warn!(error = ?error, "feed queue operation failed");
         match error {
             FeedQueueError::ItemsWithoutFetch => Self::bad_request(error.to_string()),
             FeedQueueError::LeaseConflict { .. } => Self::conflict(error.to_string()),
@@ -112,15 +113,6 @@ impl IntoResponse for HandlerError {
     }
 }
 
-fn is_not_found_error(err: &anyhow::Error) -> bool {
-    err.chain().any(|cause| {
-        cause
-            .downcast_ref::<SqlxError>()
-            .is_some_and(|sqlx_err| matches!(sqlx_err, SqlxError::RowNotFound))
-            || cause.is::<crate::feed::NotFound>()
-    })
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -146,7 +138,10 @@ mod tests {
                 "feed is paused; enable it before fetching now",
             ),
             (
-                FeedQueueError::Storage(anyhow::anyhow!("database unavailable")),
+                FeedQueueError::Storage(StorageError::Database {
+                    context: "database unavailable".to_string(),
+                    source: sqlx::Error::PoolTimedOut,
+                }),
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "Queue failed: database unavailable",
             ),
@@ -160,7 +155,7 @@ mod tests {
     #[test]
     fn typed_not_found_errors_map_to_not_found() {
         let error = HandlerError::from_db(
-            crate::feed::NotFound::new("no feed found with id=7").into(),
+            StorageError::NotFound("no feed found with id=7".to_string()),
             "Failed",
         );
         assert_eq!(error.status, StatusCode::NOT_FOUND);
@@ -169,7 +164,13 @@ mod tests {
 
     #[test]
     fn untyped_errors_worded_like_not_found_stay_internal() {
-        let error = HandlerError::from_db(anyhow::anyhow!("no route to host"), "Failed");
+        let error = HandlerError::from_db(
+            StorageError::Database {
+                context: "no route to host".to_string(),
+                source: sqlx::Error::PoolTimedOut,
+            },
+            "Failed",
+        );
         assert_eq!(error.status, StatusCode::INTERNAL_SERVER_ERROR);
     }
 

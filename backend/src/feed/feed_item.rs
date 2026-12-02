@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 
-use anyhow::{Context, Result};
+use crate::storage::{DbContext, Result};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use sqlx::prelude::FromRow;
@@ -58,7 +58,7 @@ pub async fn insert_feed_item(
     )
     .fetch_one(pool)
     .await
-    .with_context(|| format!("failed to insert feed item with external_id={external_id}"))?;
+    .db_context(|| format!("failed to insert feed item with external_id={external_id}"))?;
 
     Ok(row)
 }
@@ -76,10 +76,12 @@ pub async fn read_feed_item(pool: &PgPool, id: i64) -> Result<FeedItem> {
     )
     .fetch_optional(pool)
     .await
-    .with_context(|| format!("failed to read feed item with id={id}"))?;
+    .db_context(|| format!("failed to read feed item with id={id}"))?;
 
     let Some(row) = row else {
-        return Err(crate::feed::NotFound::new(format!("no feed item found with id={id}")).into());
+        return Err(crate::storage::StorageError::NotFound(format!(
+            "no feed item found with id={id}"
+        )));
     };
 
     Ok(row)
@@ -101,7 +103,7 @@ pub async fn read_feed_items_by_feed(pool: &PgPool, feed_id: i64) -> Result<Vec<
     )
     .fetch_all(pool)
     .await
-    .with_context(|| format!("failed to read feed items for feed_id={feed_id}"))?;
+    .db_context(|| format!("failed to read feed items for feed_id={feed_id}"))?;
 
     Ok(rows)
 }
@@ -135,7 +137,7 @@ pub async fn read_feed_items_after_id(
     )
     .fetch_all(pool)
     .await
-    .with_context(|| format!("failed to read feed items after id={id} with limit={limit}"))?;
+    .db_context(|| format!("failed to read feed items after id={id} with limit={limit}"))?;
 
     let skipped_older = rows.len() as i64 > limit;
     if skipped_older {
@@ -196,7 +198,7 @@ pub async fn read_latest_feed_items_with_detail(
     )
     .fetch_all(pool)
     .await
-    .with_context(|| {
+    .db_context(|| {
         format!(
             "failed to read latest feed items with detail with limit={limit:?} offset={offset:?} feed_id={feed_id:?} query={query:?}"
         )
@@ -215,10 +217,12 @@ pub async fn delete_feed_item(pool: &PgPool, id: i64) -> Result<()> {
     )
     .execute(pool)
     .await
-    .with_context(|| format!("failed to delete feed item with id={id}"))?;
+    .db_context(|| format!("failed to delete feed item with id={id}"))?;
 
     if result.rows_affected() == 0 {
-        return Err(crate::feed::NotFound::new(format!("no feed item found with id={id}")).into());
+        return Err(crate::storage::StorageError::NotFound(format!(
+            "no feed item found with id={id}"
+        )));
     }
 
     Ok(())
@@ -254,7 +258,7 @@ where
     )
     .fetch_all(executor)
     .await
-    .with_context(|| {
+    .db_context(|| {
         format!(
             "failed to insert {} feed items for feed_id={feed_id}",
             external_ids.len()
@@ -293,7 +297,7 @@ pub async fn read_feed_items_with_detail_by_ids(
     )
     .fetch_all(pool)
     .await
-    .with_context(|| format!("failed to read feed items by ids count={}", ids.len()))?;
+    .db_context(|| format!("failed to read feed items by ids count={}", ids.len()))?;
 
     let mut by_id: HashMap<i64, FeedItemWithDetail> =
         rows.into_iter().map(|row| (row.id, row)).collect();

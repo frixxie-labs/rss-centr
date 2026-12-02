@@ -1,6 +1,5 @@
 use std::collections::BTreeSet;
 
-use anyhow::{Context, Result, anyhow};
 use chrono::{DateTime, Utc};
 use pgvector::Vector;
 use rss_centr_core::semantic::{
@@ -9,6 +8,7 @@ use rss_centr_core::semantic::{
 use sqlx::PgPool;
 
 use super::FeedCentroid;
+use crate::storage::{DbContext, Result, StorageError};
 
 /// Lease up to `limit` items that have no embedding for `model` (missing or
 /// produced by a different model), newest first. Leased items are not handed
@@ -52,7 +52,7 @@ pub async fn claim_items_needing_embedding(
     )
     .fetch_all(pool)
     .await
-    .with_context(|| {
+    .db_context(|| {
         format!("failed to claim items needing embedding for model={model} limit={limit}")
     })?;
 
@@ -83,12 +83,11 @@ pub async fn store_item_embeddings(
     let vectors = embeddings
         .iter()
         .map(|item| {
-            normalize(&item.embedding).map(Vector::from).ok_or_else(|| {
-                anyhow!(
-                    "invalid embedding for feed_item_id={}: empty or degenerate vector",
-                    item.feed_item_id
-                )
-            })
+            normalize(&item.embedding)
+                .map(Vector::from)
+                .ok_or(StorageError::InvalidEmbedding {
+                    feed_item_id: item.feed_item_id,
+                })
         })
         .collect::<Result<Vec<_>>>()?;
     let ids: Vec<i64> = embeddings.iter().map(|item| item.feed_item_id).collect();
@@ -134,7 +133,7 @@ pub async fn store_item_embeddings(
     )
     .fetch_one(pool)
     .await
-    .with_context(|| format!("failed to store {} embeddings", ids.len()))?;
+    .db_context(|| format!("failed to store {} embeddings", ids.len()))?;
 
     for dimension in dimensions {
         sqlx::query!(
@@ -144,7 +143,7 @@ pub async fn store_item_embeddings(
         )
         .execute(pool)
         .await
-        .with_context(|| {
+        .db_context(|| {
             format!("failed to create embedding index for model={model} dimension={dimension}")
         })?;
     }
@@ -186,7 +185,7 @@ pub(crate) async fn nearest_embeddings(
     )
     .fetch_all(pool)
     .await
-    .with_context(|| {
+    .db_context(|| {
         format!("failed to search embeddings for model={model} feed_id={feed_id:?} limit={limit}")
     })
 }
@@ -208,7 +207,7 @@ pub(crate) async fn read_feed_centroids(pool: &PgPool, model: &str) -> Result<Ve
     )
     .fetch_all(pool)
     .await
-    .with_context(|| format!("failed to read embedding centroids for model={model}"))
+    .db_context(|| format!("failed to read embedding centroids for model={model}"))
 }
 
 #[cfg(test)]

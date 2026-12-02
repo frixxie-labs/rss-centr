@@ -1,6 +1,6 @@
 use std::time::Duration;
 
-use anyhow::{Context, Result};
+use crate::storage::{DbContext, Result};
 use chrono::{DateTime, Utc};
 use serde::Serialize;
 use sqlx::{PgPool, postgres::PgListener};
@@ -53,11 +53,11 @@ impl NewFeedItemListener {
 
         let mut listener = PgListener::connect_with(pool)
             .await
-            .context("failed to connect Postgres feed item listener")?;
+            .db_context(|| "failed to connect Postgres feed item listener")?;
         listener
             .listen(NEWS_FEED_ITEMS_CHANNEL)
             .await
-            .with_context(|| format!("failed to listen on {NEWS_FEED_ITEMS_CHANNEL}"))?;
+            .db_context(|| format!("failed to listen on {NEWS_FEED_ITEMS_CHANNEL}"))?;
 
         let last_seen_id = current_feed_item_high_watermark(pool).await?;
         info!(
@@ -174,7 +174,7 @@ async fn current_feed_item_high_watermark(pool: &PgPool) -> Result<i64> {
     let max_id = sqlx::query_scalar::<_, Option<i64>>("SELECT MAX(id) FROM feed_items")
         .fetch_one(pool)
         .await
-        .context("failed to read feed item high watermark")?;
+        .db_context(|| "failed to read feed item high watermark")?;
 
     Ok(max_id.unwrap_or(0))
 }

@@ -1,4 +1,4 @@
-use anyhow::{Context, Result};
+use crate::storage::{DbContext, Result};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use sqlx::prelude::FromRow;
@@ -40,9 +40,7 @@ pub async fn insert_feed_item_detail(
     )
     .fetch_one(pool)
     .await
-    .with_context(|| {
-        format!("failed to insert feed item detail for feed_item_id={feed_item_id}")
-    })?;
+    .db_context(|| format!("failed to insert feed item detail for feed_item_id={feed_item_id}"))?;
 
     Ok(row)
 }
@@ -74,7 +72,7 @@ where
     )
     .execute(executor)
     .await
-    .with_context(|| {
+    .db_context(|| {
         format!(
             "failed to insert details for {} feed items",
             feed_item_ids.len()
@@ -113,7 +111,7 @@ where
     )
     .fetch_optional(executor)
     .await
-    .with_context(|| {
+    .db_context(|| {
         format!("failed to insert (dedup) feed item detail for feed_item_id={feed_item_id}")
     })?;
 
@@ -134,13 +132,12 @@ pub async fn read_feed_item_detail(pool: &PgPool, feed_item_id: i64) -> Result<F
     )
     .fetch_optional(pool)
     .await
-    .with_context(|| format!("failed to read feed item detail for feed_item_id={feed_item_id}"))?;
+    .db_context(|| format!("failed to read feed item detail for feed_item_id={feed_item_id}"))?;
 
     let Some(row) = row else {
-        return Err(crate::feed::NotFound::new(format!(
+        return Err(crate::storage::StorageError::NotFound(format!(
             "no feed item detail found for feed_item_id={feed_item_id}"
-        ))
-        .into());
+        )));
     };
 
     Ok(row)
@@ -172,9 +169,7 @@ pub async fn update_feed_item_detail(
     )
     .fetch_one(pool)
     .await
-    .with_context(|| {
-        format!("failed to update feed item detail for feed_item_id={feed_item_id}")
-    })?;
+    .db_context(|| format!("failed to update feed item detail for feed_item_id={feed_item_id}"))?;
 
     Ok(row)
 }
@@ -189,15 +184,12 @@ pub async fn delete_feed_item_detail(pool: &PgPool, feed_item_id: i64) -> Result
     )
     .execute(pool)
     .await
-    .with_context(|| {
-        format!("failed to delete feed item detail for feed_item_id={feed_item_id}")
-    })?;
+    .db_context(|| format!("failed to delete feed item detail for feed_item_id={feed_item_id}"))?;
 
     if result.rows_affected() == 0 {
-        return Err(crate::feed::NotFound::new(format!(
+        return Err(crate::storage::StorageError::NotFound(format!(
             "no feed item detail found for feed_item_id={feed_item_id}"
-        ))
-        .into());
+        )));
     }
 
     Ok(())

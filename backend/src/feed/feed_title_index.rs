@@ -1,6 +1,6 @@
 use std::{future::Future, sync::LazyLock};
 
-use anyhow::{Context, Result};
+use crate::storage::{DbContext, Result};
 use sqlx::PgPool;
 
 const MIN_WORD_LENGTH: i32 = 2;
@@ -154,7 +154,7 @@ async fn read_feed_title_index_rows(pool: &PgPool) -> Result<Vec<FeedTitleIndexR
     )
     .fetch_all(pool)
     .await
-    .context("failed to read feed title index")
+    .db_context(|| "failed to read feed title index")
 }
 
 async fn read_recent_feed_title_index_rows(pool: &PgPool) -> Result<Vec<FeedTitleIndexRow>> {
@@ -219,11 +219,11 @@ async fn read_recent_feed_title_index_rows(pool: &PgPool) -> Result<Vec<FeedTitl
     )
     .fetch_all(pool)
     .await
-    .context("failed to read recent feed title index")
+    .db_context(|| "failed to read recent feed title index")
 }
 
 fn count_to_u64(value: i64) -> Result<u64> {
-    u64::try_from(value).context("title index count was negative")
+    u64::try_from(value).map_err(|_| crate::storage::StorageError::NegativeCount(value))
 }
 
 /// Computes the TF-IDF score for a word: `ln(1 + tf) * ln(N / df)`.

@@ -5,10 +5,19 @@ use std::{
     sync::{Arc, Mutex},
 };
 
-use anyhow::Result;
 use rss_centr_core::{ollama, semantic::query_input};
+use thiserror::Error;
 
-pub type EmbedFuture<'a> = Pin<Box<dyn Future<Output = Result<Vec<f32>>> + Send + 'a>>;
+#[derive(Debug, Error)]
+pub enum QueryEmbedError {
+    #[error(transparent)]
+    Ollama(#[from] ollama::EmbedError),
+    #[error("Ollama returned no query embedding")]
+    Missing,
+}
+
+pub type EmbedFuture<'a> =
+    Pin<Box<dyn Future<Output = Result<Vec<f32>, QueryEmbedError>> + Send + 'a>>;
 
 /// Turns a search query into a normalized embedding vector.
 pub trait QueryEmbedder: Send + Sync {
@@ -50,9 +59,7 @@ impl QueryEmbedder for OllamaQueryEmbedder {
                 Some(&self.keep_alive),
             )
             .await?;
-            vectors
-                .pop()
-                .ok_or_else(|| anyhow::anyhow!("Ollama returned no query embedding"))
+            vectors.pop().ok_or(QueryEmbedError::Missing)
         })
     }
 }
@@ -143,7 +150,7 @@ mod tests {
             self.0.fetch_add(1, Ordering::SeqCst);
             Box::pin(async move {
                 if query.starts_with("fail") {
-                    anyhow::bail!("unavailable");
+                    return Err(QueryEmbedError::Missing);
                 }
                 Ok(vec![query.len() as f32])
             })

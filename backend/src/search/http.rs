@@ -78,8 +78,12 @@ mod tests {
         assert_eq!(unavailable.status, StatusCode::SERVICE_UNAVAILABLE);
         assert_eq!(unavailable.message, "Semantic search is unavailable");
 
-        let storage =
-            HandlerError::from(SearchError::Storage(anyhow::anyhow!("storage unavailable")));
+        let storage = HandlerError::from(SearchError::Storage(
+            crate::storage::StorageError::Database {
+                context: "storage unavailable".to_string(),
+                source: sqlx::Error::PoolTimedOut,
+            },
+        ));
         assert_eq!(storage.status, StatusCode::INTERNAL_SERVER_ERROR);
         assert_eq!(
             storage.message,
@@ -87,7 +91,10 @@ mod tests {
         );
 
         let missing = HandlerError::from(SearchError::Storage(
-            anyhow::Error::new(sqlx::Error::RowNotFound).context("missing item"),
+            crate::storage::StorageError::Database {
+                context: "missing item".to_string(),
+                source: sqlx::Error::RowNotFound,
+            },
         ));
         assert_eq!(missing.status, StatusCode::NOT_FOUND);
         assert_eq!(missing.message, "missing item");
@@ -105,7 +112,7 @@ mod tests {
                 .0
                 .get(query)
                 .cloned()
-                .ok_or_else(|| anyhow::anyhow!("embedding service unavailable"));
+                .ok_or(crate::search::QueryEmbedError::Missing);
             Box::pin(async move { result })
         }
     }

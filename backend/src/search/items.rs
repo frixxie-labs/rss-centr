@@ -1,14 +1,15 @@
 use std::collections::HashMap;
-use std::{error::Error, fmt};
 
 use chrono::{DateTime, Utc};
 use rss_centr_core::semantic::{hybrid_rank, item_date, mean_similarity};
 use serde::Deserialize;
+use thiserror::Error;
 use tracing::warn;
 use utoipa::ToSchema;
 
 use crate::feed::feed_item::read_feed_items_with_detail_by_ids;
 use crate::feed::feed_item::{FeedItemWithDetail, read_latest_feed_items_with_detail};
+use crate::storage::StorageError;
 
 use super::embedding_store::nearest_embeddings;
 use super::{SearchCounts, SearchStage, SearchState, SearchTimings};
@@ -80,34 +81,12 @@ impl LatestItemsQuery {
     }
 }
 
-#[derive(Debug)]
+#[derive(Debug, Error)]
 pub(crate) enum SearchError {
-    Storage(anyhow::Error),
+    #[error(transparent)]
+    Storage(#[from] StorageError),
+    #[error("Semantic search is unavailable")]
     EmbeddingUnavailable,
-}
-
-impl fmt::Display for SearchError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Storage(error) => error.fmt(f),
-            Self::EmbeddingUnavailable => f.write_str("Semantic search is unavailable"),
-        }
-    }
-}
-
-impl Error for SearchError {
-    fn source(&self) -> Option<&(dyn Error + 'static)> {
-        match self {
-            Self::Storage(error) => Some(error.as_ref()),
-            Self::EmbeddingUnavailable => None,
-        }
-    }
-}
-
-impl From<anyhow::Error> for SearchError {
-    fn from(error: anyhow::Error) -> Self {
-        Self::Storage(error)
-    }
 }
 
 /// Execute a search using a fixed ranking time for the entire request.
@@ -173,7 +152,7 @@ async fn ranked_items(
     let query_vector = timings
         .time(SearchStage::Embed, state.embedder.embed_query(text))
         .await
-        .inspect_err(|e| warn!("failed to embed search query: {e:#}"))
+        .inspect_err(|e| warn!(error = ?e, "failed to embed search query"))
         .ok();
     let ranking = Ranking::new(mode, query_vector)?;
 

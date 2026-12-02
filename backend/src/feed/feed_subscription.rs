@@ -1,4 +1,4 @@
-use anyhow::{Context, Result};
+use crate::storage::{DbContext, Result};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use sqlx::PgPool;
@@ -46,7 +46,7 @@ pub async fn upsert_feed_by_url(pool: &PgPool, url: &str) -> Result<FeedSubscrip
     )
     .fetch_one(pool)
     .await
-    .with_context(|| format!("failed to upsert feed with url={url}"))?;
+    .db_context(|| format!("failed to upsert feed with url={url}"))?;
 
     Ok(row)
 }
@@ -74,10 +74,12 @@ pub async fn read_feed(pool: &PgPool, id: i64) -> Result<FeedSubscription> {
     )
     .fetch_optional(pool)
     .await
-    .with_context(|| format!("failed to read feed with id={id}"))?;
+    .db_context(|| format!("failed to read feed with id={id}"))?;
 
     let Some(row) = row else {
-        return Err(crate::feed::NotFound::new(format!("no feed found with id={id}")).into());
+        return Err(crate::storage::StorageError::NotFound(format!(
+            "no feed found with id={id}"
+        )));
     };
 
     Ok(row)
@@ -105,7 +107,7 @@ pub async fn list_feeds(pool: &PgPool) -> Result<Vec<FeedSubscription>> {
     )
     .fetch_all(pool)
     .await
-    .context("failed to list feeds")?;
+    .db_context(|| "failed to list feeds")?;
 
     Ok(rows)
 }
@@ -126,10 +128,12 @@ pub async fn set_feed_enabled(
     )
     .execute(executor)
     .await
-    .with_context(|| format!("failed to update feed enabled state for id={id}"))?;
+    .db_context(|| format!("failed to update feed enabled state for id={id}"))?;
 
     if result.rows_affected() == 0 {
-        return Err(crate::feed::NotFound::new(format!("no feed found with id={id}")).into());
+        return Err(crate::storage::StorageError::NotFound(format!(
+            "no feed found with id={id}"
+        )));
     }
 
     Ok(())
@@ -159,10 +163,12 @@ pub async fn delete_feed(pool: &PgPool, id: i64) -> Result<()> {
     )
     .execute(pool)
     .await
-    .with_context(|| format!("failed to delete feed with id={id}"))?;
+    .db_context(|| format!("failed to delete feed with id={id}"))?;
 
     if result.rows_affected() == 0 {
-        return Err(crate::feed::NotFound::new(format!("no feed found with id={id}")).into());
+        return Err(crate::storage::StorageError::NotFound(format!(
+            "no feed found with id={id}"
+        )));
     }
 
     Ok(())

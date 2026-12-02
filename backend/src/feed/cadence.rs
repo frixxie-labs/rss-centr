@@ -1,4 +1,4 @@
-use anyhow::{Context, Result};
+use crate::storage::{DbContext, Result};
 use sqlx::Postgres;
 
 struct FeedCadenceStats {
@@ -74,7 +74,7 @@ where
     )
     .fetch_one(executor)
     .await
-    .with_context(|| format!("failed to read feed cadence stats for feed_id={feed_id}"))?;
+    .db_context(|| format!("failed to read feed cadence stats for feed_id={feed_id}"))?;
 
     Ok(cadence_seconds(&row))
 }

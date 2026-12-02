@@ -1,12 +1,11 @@
-use std::{
-    collections::{HashMap, HashSet},
-    error::Error,
-    fmt,
-};
+use std::collections::{HashMap, HashSet};
 
 use chrono::{DateTime, Utc};
 
 use rss_centr_core::feed_update_queue::{CompletionKind, FeedUpdateItemInput};
+use thiserror::Error;
+
+use crate::storage::StorageError;
 
 pub(super) enum Completion {
     Fetched(Vec<FeedUpdateItemInput>),
@@ -26,42 +25,18 @@ impl Completion {
     }
 }
 
-#[derive(Debug)]
+#[derive(Debug, Error)]
 pub enum FeedQueueError {
+    #[error("items must be empty when fetched is false")]
     ItemsWithoutFetch,
+    #[error("feed update lease conflict for feed_id={feed_id}")]
     LeaseConflict { feed_id: i64 },
+    #[error("feed is paused for feed_id={feed_id}")]
     FeedPaused { feed_id: i64 },
+    #[error("no feed found with id={feed_id}")]
     FeedNotFound { feed_id: i64 },
-    Storage(anyhow::Error),
-}
-
-impl fmt::Display for FeedQueueError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::ItemsWithoutFetch => f.write_str("items must be empty when fetched is false"),
-            Self::LeaseConflict { feed_id } => {
-                write!(f, "feed update lease conflict for feed_id={feed_id}")
-            }
-            Self::FeedPaused { feed_id } => write!(f, "feed is paused for feed_id={feed_id}"),
-            Self::FeedNotFound { feed_id } => write!(f, "no feed found with id={feed_id}"),
-            Self::Storage(error) => error.fmt(f),
-        }
-    }
-}
-
-impl Error for FeedQueueError {
-    fn source(&self) -> Option<&(dyn Error + 'static)> {
-        match self {
-            Self::Storage(error) => Some(error.as_ref()),
-            _ => None,
-        }
-    }
-}
-
-impl From<anyhow::Error> for FeedQueueError {
-    fn from(error: anyhow::Error) -> Self {
-        Self::Storage(error)
-    }
+    #[error(transparent)]
+    Storage(#[from] StorageError),
 }
 
 /// The items to insert as one column per field, keeping the first occurrence

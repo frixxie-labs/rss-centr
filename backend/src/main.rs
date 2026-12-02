@@ -1,10 +1,10 @@
 use std::time::Duration;
 
-use anyhow::{Context, Result};
 use clap::Parser;
 use metrics_exporter_prometheus::PrometheusBuilder;
 use reqwest::Client;
 use sqlx::PgPool;
+use thiserror::Error;
 use tokio::{net::TcpListener, sync::broadcast};
 use tracing::{Level, error, info};
 use tracing_subscriber::FmtSubscriber;
@@ -14,6 +14,7 @@ use crate::{
     events::{NewFeedItemEvent, NewFeedItemListener},
     handlers::create_router,
     search::SearchState,
+    storage::StorageError,
     summary::SummaryState,
 };
 
@@ -22,6 +23,7 @@ pub mod events;
 pub mod feed;
 pub mod handlers;
 pub mod search;
+pub mod storage;
 mod summary;
 
 const SEARCH_HTTP_TIMEOUT: Duration = Duration::from_secs(30);
@@ -79,8 +81,36 @@ pub struct Opts {
     log_level: LogLevel,
 }
 
+#[derive(Debug, Error)]
+enum StartupError {
+    #[error("failed to install tracing subscriber")]
+    Tracing(#[from] tracing::subscriber::SetGlobalDefaultError),
+    #[error("failed to build {client} HTTP client")]
+    HttpClient {
+        client: &'static str,
+        source: reqwest::Error,
+    },
+    #[error("failed to install metrics recorder/exporter")]
+    Metrics(#[from] metrics_exporter_prometheus::BuildError),
+    #[error("failed to connect to {url}")]
+    Connect { url: String, source: sqlx::Error },
+    #[error("failed to run migrations")]
+    Migrate(#[from] sqlx::migrate::MigrateError),
+    #[error("failed to start new feed item listener")]
+    Listener(#[from] StorageError),
+    #[error("failed to bind {host}")]
+    Bind {
+        host: String,
+        source: std::io::Error,
+    },
+    #[error("server exited unexpectedly")]
+    Serve(#[source] std::io::Error),
+    #[error("new item listener stopped, shutting down")]
+    ListenerStopped,
+}
+
 #[tokio::main]
-async fn main() -> Result<()> {
+async fn main() -> Result<(), StartupError> {
     let opts = Opts::parse();
     let config = BackendConfig::from_lookup(|name| std::env::var(name).ok());
     let level: Level = opts.log_level.into();
@@ -89,38 +119,39 @@ async fn main() -> Result<()> {
         .json()
         .flatten_event(true)
         .finish();
-    tracing::subscriber::set_global_default(subscriber)
-        .context("failed to install tracing subscriber")?;
+    tracing::subscriber::set_global_default(subscriber)?;
 
     let search_http = Client::builder()
         .timeout(SEARCH_HTTP_TIMEOUT)
         .build()
-        .context("failed to build search HTTP client")?;
+        .map_err(|source| StartupError::HttpClient {
+            client: "search",
+            source,
+        })?;
     // Summary requests set their own metadata/generation deadlines; do not apply
     // the search client's overall timeout to these longer-running calls.
     let summary_http = Client::builder()
         .build()
-        .context("failed to build summary HTTP client")?;
+        .map_err(|source| StartupError::HttpClient {
+            client: "summary",
+            source,
+        })?;
 
-    let metrics_handler = PrometheusBuilder::new()
-        .install_recorder()
-        .context("failed to install metrics recorder/exporter")?;
+    let metrics_handler = PrometheusBuilder::new().install_recorder()?;
 
     let redacted_db_url = redact_db_url(&opts.db_url);
     info!("Connecting to DB at {redacted_db_url}");
     let pool = PgPool::connect(&opts.db_url)
         .await
-        .with_context(|| format!("failed to connect to {redacted_db_url}"))?;
+        .map_err(|source| StartupError::Connect {
+            url: redacted_db_url,
+            source,
+        })?;
 
-    sqlx::migrate!()
-        .run(&pool)
-        .await
-        .context("failed to run migrations")?;
+    sqlx::migrate!().run(&pool).await?;
 
     let (new_item_tx, _new_item_rx) = broadcast::channel::<NewFeedItemEvent>(1 << 12);
-    let new_item_listener = NewFeedItemListener::connect(&pool)
-        .await
-        .context("failed to start new feed item listener")?;
+    let new_item_listener = NewFeedItemListener::connect(&pool).await?;
 
     let new_item_listener_pool = pool.clone();
     let new_item_listener_tx = new_item_tx.clone();
@@ -157,18 +188,23 @@ async fn main() -> Result<()> {
         new_item_tx,
     );
 
-    let listener = TcpListener::bind(&opts.host).await?;
+    let listener = TcpListener::bind(&opts.host)
+        .await
+        .map_err(|source| StartupError::Bind {
+            host: opts.host.clone(),
+            source,
+        })?;
     tokio::select! {
         result = axum::serve(listener, app) => {
-            result.context("server exited unexpectedly")?;
+            result.map_err(StartupError::Serve)?;
         }
         result = new_item_listener_handle => {
             match result {
                 Ok(Ok(())) => error!("new item listener exited unexpectedly"),
-                Ok(Err(e)) => error!("new item listener failed: {e:#}"),
+                Ok(Err(e)) => error!(error = ?e, "new item listener failed"),
                 Err(e) => error!("new item listener panicked: {e}"),
             }
-            anyhow::bail!("new item listener stopped, shutting down");
+            return Err(StartupError::ListenerStopped);
         }
     }
     Ok(())

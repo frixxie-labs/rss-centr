@@ -161,7 +161,7 @@ mod tests {
 
     impl QueryEmbedder for NoEmbedder {
         fn embed_query<'a>(&'a self, _query: &'a str) -> EmbedFuture<'a> {
-            Box::pin(async { anyhow::bail!("not used") })
+            Box::pin(async { Err(crate::search::QueryEmbedError::Missing) })
         }
     }
 
