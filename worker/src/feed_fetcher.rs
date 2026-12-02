@@ -58,16 +58,17 @@ pub(crate) enum BodyError {
 pub(crate) enum FetchError {
     /// The publisher refused the request. `source` is the HTTP error, unless
     /// the response had a success status (a bot challenge).
-    #[error("{failure}{}", source.as_ref().map(|source| format!(": {source}")).unwrap_or_default())]
+    #[error("{failure}")]
     Rejected {
         failure: FeedFetchFailure,
+        #[source]
         source: Option<reqwest::Error>,
     },
-    #[error("failed to fetch feed from {url}: {source}")]
+    #[error("failed to fetch feed from {url}")]
     Request { url: String, source: reqwest::Error },
-    #[error("failed to read response body from {url}: {source}")]
+    #[error("failed to read response body from {url}")]
     Body { url: String, source: BodyError },
-    #[error("failed to parse feed from {url}: {source}")]
+    #[error("failed to parse feed from {url}")]
     Parse { url: String, source: ParseError },
 }
 
@@ -313,6 +314,8 @@ fn parse_retry_after(
 
 #[cfg(test)]
 mod tests {
+    use rss_centr_core::error_chain::ErrorChain;
+
     use super::*;
 
     fn feed_update(url: &str) -> DequeuedFeedUpdate {
@@ -341,7 +344,7 @@ mod tests {
             .unwrap();
         let outcome = fetch_feed(&http, &feed, MAX_FEED_BYTES)
             .await
-            .unwrap_or_else(|error| panic!("{error}"));
+            .unwrap_or_else(|error| panic!("{}", ErrorChain(&error)));
         match outcome {
             FetchOutcome::Fetched { feed, .. } => assert!(!feed.entries.is_empty()),
             FetchOutcome::NotModified { .. } => panic!("expected a fresh feed"),
@@ -454,7 +457,7 @@ mod tests {
             })
             .await;
             let error = match outcome {
-                Err(error) => format!("{error:#}"),
+                Err(error) => ErrorChain(&error).to_string(),
                 Ok(_) => panic!("expected oversized body to fail"),
             };
             assert!(error.contains("16 byte limit"), "{error}");

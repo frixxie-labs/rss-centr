@@ -4,6 +4,7 @@ use std::time::Duration;
 
 use metrics::counter;
 use rillfp::AsyncReaderResult;
+use rss_centr_core::error_chain::ErrorChain;
 use rss_centr_core::ollama;
 use rss_centr_core::semantic::{
     ClaimEmbeddingsResponse, ItemEmbedding, StoreEmbeddingsRequest, StoreEmbeddingsResult,
@@ -29,7 +30,7 @@ const RETRY_SLEEP: Duration = Duration::from_secs(60);
 pub(crate) enum IndexError {
     #[error(transparent)]
     Queue(#[from] HttpError),
-    #[error("failed to embed {count} items: {source}")]
+    #[error("failed to embed {count} items")]
     Embed {
         count: usize,
         source: ollama::EmbedError,
@@ -150,7 +151,7 @@ pub(crate) async fn run(
             Ok(0) => wait_for_new_items(&new_items, IDLE_SLEEP).await,
             Ok(count) => info!(count, "embedded feed items"),
             Err(err) => {
-                warn!(error = %err, "embedding batch failed; retrying");
+                warn!(error = %ErrorChain(&err), "embedding batch failed; retrying");
                 sleep(RETRY_SLEEP).await;
             }
         }

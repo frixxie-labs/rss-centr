@@ -3,6 +3,7 @@ use std::time::Duration;
 
 use metrics::gauge;
 use rillfp::{Logger, Writer};
+use rss_centr_core::error_chain::ErrorChain;
 use rss_centr_core::feed_update_queue::{
     CompleteFeedUpdateRequest, CompletionKind, DequeuedFeedUpdate, FailedFeedUpdateRequest,
 };
@@ -82,7 +83,7 @@ pub(crate) async fn run<Q: FeedQueue, S: FeedSource>(
                 }
                 Err(e) => {
                     warn!(
-                        error = %e,
+                        error = %ErrorChain(&e),
                         "failed to dequeue feed updates; retrying after idle sleep"
                     );
                     next_poll = Instant::now() + config.idle_sleep;
@@ -125,7 +126,7 @@ fn spawn_feeds<Q: FeedQueue, S: FeedSource>(
 fn log_task_result(result: Result<(i64, Result<(), HttpError>), tokio::task::JoinError>) {
     match result {
         Ok((feed_id, Ok(()))) => info!(feed_id, "feed update task finished"),
-        Ok((feed_id, Err(e))) => warn!(feed_id, error = %e, "feed update failed"),
+        Ok((feed_id, Err(e))) => warn!(feed_id, error = %ErrorChain(&e), "feed update failed"),
         Err(e) => error!(error = %e, "feed update task panicked"),
     }
 }
@@ -159,15 +160,15 @@ async fn process_feed(
                         blocked_by_bot_protection = fetch_error.blocked_by_bot_protection(),
                         http_status,
                         retry_after = ?retry_after,
-                        error = %fetch_error,
+                        error = %ErrorChain(&fetch_error),
                         "feed update rescheduled after fetch failure"
                     );
                 }
                 Err(fail_error) => {
                     error!(
                         feed_id,
-                        fetch_error = %fetch_error,
-                        fail_error = %fail_error,
+                        fetch_error = %ErrorChain(&fetch_error),
+                        fail_error = %ErrorChain(&fail_error),
                         "failed to record feed update failure"
                     );
                     return Err(fail_error);
@@ -216,7 +217,7 @@ fn failure_request(
     lease_token: String,
     fetch_error: &FetchError,
 ) -> Writer<FailedFeedUpdateRequest, FeedEvent> {
-    let error = fetch_error.to_string();
+    let error = ErrorChain(fetch_error).to_string();
     let request = FailedFeedUpdateRequest {
         lease_token,
         retry_after: fetch_error.retry_after(),

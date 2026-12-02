@@ -1,11 +1,12 @@
 use std::collections::HashMap;
 
-use crate::storage::{DbContext, Result};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use sqlx::prelude::FromRow;
 use sqlx::{PgPool, Postgres};
 use utoipa::ToSchema;
+
+use crate::storage::{DbContext, Result};
 
 #[derive(Serialize, Deserialize, FromRow, ToSchema)]
 pub struct FeedItem {

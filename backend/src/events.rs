@@ -1,7 +1,7 @@
 use std::time::Duration;
 
-use crate::storage::{DbContext, Result};
 use chrono::{DateTime, Utc};
+use rss_centr_core::error_chain::ErrorChain;
 use serde::Serialize;
 use sqlx::{PgPool, postgres::PgListener};
 use tokio::sync::broadcast;
@@ -9,6 +9,7 @@ use tokio::time::{Instant, MissedTickBehavior, interval_at, sleep};
 use tracing::{debug, info, warn};
 
 use crate::feed::feed_item::{FeedItem, read_feed_item, read_feed_items_after_id};
+use crate::storage::{DbContext, Result};
 
 pub const NEWS_FEED_ITEMS_CHANNEL: &str = "news_feed_items";
 
@@ -127,7 +128,7 @@ impl NewFeedItemListener {
                             if let Err(e) = broadcast_feed_item_by_id(&pool, &tx, item_id, "notification").await {
                                 warn!(
                                     feed_item_id = item_id,
-                                    error = %e,
+                                    error = %ErrorChain(&e),
                                     "failed to broadcast notified feed item"
                                 );
                             } else {
@@ -143,7 +144,7 @@ impl NewFeedItemListener {
                             warn!(
                                 channel = NEWS_FEED_ITEMS_CHANNEL,
                                 retry_delay_ms = LISTENER_RETRY_DELAY.as_millis() as u64,
-                                error = %e,
+                                error = %ErrorChain(&e),
                                 "feed item listener receive failed; retrying"
                             );
                             sleep(LISTENER_RETRY_DELAY).await;
@@ -160,7 +161,7 @@ impl NewFeedItemListener {
                         warn!(
                             last_seen_id = self.last_seen_id,
                             limit = LISTENER_CATCH_UP_LIMIT,
-                            error = %e,
+                            error = %ErrorChain(&e),
                             "failed to catch up feed item notifications"
                         );
                     }

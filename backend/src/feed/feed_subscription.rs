@@ -1,9 +1,10 @@
-use crate::storage::{DbContext, Result};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use sqlx::PgPool;
 use sqlx::prelude::FromRow;
 use utoipa::ToSchema;
+
+use crate::storage::{DbContext, Result};
 
 #[derive(Debug, Serialize, Deserialize, FromRow, ToSchema)]
 pub struct FeedSubscription {

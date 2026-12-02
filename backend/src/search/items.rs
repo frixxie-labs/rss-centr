@@ -1,6 +1,7 @@
 use std::collections::HashMap;
 
 use chrono::{DateTime, Utc};
+use rss_centr_core::error_chain::ErrorChain;
 use rss_centr_core::semantic::{hybrid_rank, item_date, mean_similarity};
 use serde::Deserialize;
 use thiserror::Error;
@@ -152,7 +153,7 @@ async fn ranked_items(
     let query_vector = timings
         .time(SearchStage::Embed, state.embedder.embed_query(text))
         .await
-        .inspect_err(|e| warn!(error = ?e, "failed to embed search query"))
+        .inspect_err(|e| warn!(error = %ErrorChain(e), "failed to embed search query"))
         .ok();
     let ranking = Ranking::new(mode, query_vector)?;
 

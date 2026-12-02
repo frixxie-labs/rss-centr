@@ -1,5 +1,6 @@
-use crate::storage::{DbContext, Result};
 use sqlx::Postgres;
+
+use crate::storage::{DbContext, Result};
 
 struct FeedCadenceStats {
     median_inserted_seconds: Option<f64>,

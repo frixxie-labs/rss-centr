@@ -6,7 +6,7 @@ use thiserror::Error;
 pub(crate) enum ParseError {
     #[error(transparent)]
     Feed(#[from] parser::ParseFeedError),
-    #[error("invalid XML: {0}")]
+    #[error("invalid XML")]
     Xml(#[from] quick_xml::Error),
 }
 

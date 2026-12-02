@@ -1,6 +1,7 @@
 use std::time::Duration;
 
 use chrono::{DateTime, Utc};
+use rss_centr_core::error_chain::ErrorChain;
 use rss_centr_core::summary_refresh::SummaryRefreshResponse;
 use tokio::time::sleep;
 use tracing::{info, warn};
@@ -33,7 +34,7 @@ pub(crate) async fn run(backend_url: String, http: reqwest::Client) {
                 delay
             }
             Err(err) => {
-                warn!(error = %err, "daily news summary refresh failed; retrying");
+                warn!(error = %ErrorChain(&err), "daily news summary refresh failed; retrying");
                 RETRY_INTERVAL
             }
         };

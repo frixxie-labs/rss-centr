@@ -2,6 +2,7 @@ use axum::Json;
 use axum::extract::State;
 use axum::http::StatusCode;
 use axum::response::IntoResponse;
+use rss_centr_core::error_chain::ErrorChain;
 use serde::{Deserialize, Serialize};
 use sqlx::PgPool;
 use tracing::{instrument, warn};
@@ -57,7 +58,7 @@ pub async fn health(State(pool): State<PgPool>) -> impl IntoResponse {
             }),
         ),
         Err(e) => {
-            warn!("Health check failed: database unreachable: {e:#}");
+            warn!(error = %ErrorChain(&e), "Health check failed: database unreachable");
             (
                 StatusCode::SERVICE_UNAVAILABLE,
                 Json(HealthResponse {

@@ -1,6 +1,7 @@
 use std::sync::{Arc, RwLock};
 use std::time::{Duration, Instant};
 
+use rss_centr_core::error_chain::ErrorChain;
 use rss_centr_core::semantic::dot;
 use sqlx::PgPool;
 use tokio::sync::Mutex;
@@ -122,7 +123,7 @@ impl EmbeddingCentroids {
                     tokio::time::sleep(RELOAD_INTERVAL).await;
                 }
                 Err(err) => {
-                    warn!(error = ?err, "failed to load embedding centroids; retrying");
+                    warn!(error = %ErrorChain(&err), "failed to load embedding centroids; retrying");
                     tokio::time::sleep(LOAD_RETRY_INTERVAL).await;
                 }
             }

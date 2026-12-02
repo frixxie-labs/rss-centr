@@ -1,6 +1,7 @@
 use std::{error::Error, fmt};
 
 use axum::{http::StatusCode, response::IntoResponse};
+use rss_centr_core::error_chain::ErrorChain;
 
 use crate::storage::StorageError;
 
@@ -33,7 +34,7 @@ impl HandlerError {
 
     /// Log a storage error and map it to not found or an internal error.
     pub fn from_db(err: StorageError, internal_message: impl Into<String>) -> Self {
-        tracing::warn!(error = ?err, "storage operation failed");
+        tracing::warn!(error = %ErrorChain(&err), "storage operation failed");
         if err.is_not_found() {
             return Self::not_found(err.to_string());
         }
@@ -47,7 +48,7 @@ impl HandlerError {
     ) -> Self {
         use crate::feed::feed_update_queue::FeedQueueError;
 
-        tracing::warn!(error = ?error, "feed queue operation failed");
+        tracing::warn!(error = %ErrorChain(&error), "feed queue operation failed");
         match error {
             FeedQueueError::ItemsWithoutFetch => Self::bad_request(error.to_string()),
             FeedQueueError::LeaseConflict { .. } => Self::conflict(error.to_string()),
@@ -79,7 +80,7 @@ impl From<crate::summary::InputTooLarge> for HandlerError {
 
 impl From<crate::summary::SummaryStoreError> for HandlerError {
     fn from(error: crate::summary::SummaryStoreError) -> Self {
-        tracing::error!(error = ?error, "summary persistence failed");
+        tracing::error!(error = %ErrorChain(&error), "summary persistence failed");
         Self::internal(error.to_string())
     }
 }

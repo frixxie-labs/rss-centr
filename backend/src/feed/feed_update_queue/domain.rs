@@ -1,7 +1,6 @@
 use std::collections::{HashMap, HashSet};
 
 use chrono::{DateTime, Utc};
-
 use rss_centr_core::feed_update_queue::{CompletionKind, FeedUpdateItemInput};
 use thiserror::Error;
 

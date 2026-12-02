@@ -3,6 +3,7 @@ use std::time::Duration;
 use clap::Parser;
 use metrics_exporter_prometheus::PrometheusBuilder;
 use reqwest::Client;
+use rss_centr_core::error_chain::ErrorChain;
 use sqlx::PgPool;
 use thiserror::Error;
 use tokio::{net::TcpListener, sync::broadcast};
@@ -201,7 +202,7 @@ async fn main() -> Result<(), StartupError> {
         result = new_item_listener_handle => {
             match result {
                 Ok(Ok(())) => error!("new item listener exited unexpectedly"),
-                Ok(Err(e)) => error!(error = ?e, "new item listener failed"),
+                Ok(Err(e)) => error!(error = %ErrorChain(&e), "new item listener failed"),
                 Err(e) => error!("new item listener panicked: {e}"),
             }
             return Err(StartupError::ListenerStopped);

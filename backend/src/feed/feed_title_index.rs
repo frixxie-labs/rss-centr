@@ -1,7 +1,8 @@
 use std::{future::Future, sync::LazyLock};
 
-use crate::storage::{DbContext, Result};
 use sqlx::PgPool;
+
+use crate::storage::{DbContext, Result};
 
 const MIN_WORD_LENGTH: i32 = 2;
 static STOP_WORDS: LazyLock<Vec<String>> = LazyLock::new(|| {

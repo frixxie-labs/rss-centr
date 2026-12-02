@@ -19,6 +19,7 @@ use feed_fetcher::{HttpFeedSource, http_client_builder};
 use metrics::counter;
 use metrics_exporter_prometheus::PrometheusBuilder;
 use queue_client::{NotifyOnInsert, QueueClient};
+use rss_centr_core::error_chain::ErrorChain;
 use runner::RunnerConfig;
 use thiserror::Error;
 use tokio::sync::{Notify, watch};
@@ -33,24 +34,24 @@ const BACKGROUND_RESTART_DELAY: Duration = Duration::from_secs(5);
 
 #[derive(Debug, Error)]
 enum WorkerError {
-    #[error("failed to install tracing subscriber: {0}")]
+    #[error("failed to install tracing subscriber")]
     Tracing(#[source] Box<dyn std::error::Error + Send + Sync>),
-    #[error("failed to install metrics recorder/exporter: {0}")]
+    #[error("failed to install metrics recorder/exporter")]
     Metrics(#[from] metrics_exporter_prometheus::BuildError),
-    #[error("failed to build {client} HTTP client: {source}")]
+    #[error("failed to build {client} HTTP client")]
     HttpClient {
         client: &'static str,
         source: reqwest::Error,
     },
-    #[error("feed update batch failed: {0}")]
+    #[error("feed update batch failed")]
     Batch(#[from] http_util::HttpError),
 }
 
 #[derive(Debug, Error)]
 enum SignalError {
-    #[error("failed to install SIGTERM handler: {0}")]
+    #[error("failed to install SIGTERM handler")]
     Terminate(#[source] std::io::Error),
-    #[error("failed to listen for Ctrl-C: {0}")]
+    #[error("failed to listen for Ctrl-C")]
     CtrlC(#[source] std::io::Error),
 }
 
@@ -126,7 +127,7 @@ async fn main() -> Result<(), WorkerError> {
     tokio::spawn(async move {
         match shutdown_signal().await {
             Ok(()) => info!("shutdown signal received"),
-            Err(e) => error!(error = %e, "failed to listen for shutdown signals"),
+            Err(e) => error!(error = %ErrorChain(&e), "failed to listen for shutdown signals"),
         }
         let _ = stop.send(true);
     });

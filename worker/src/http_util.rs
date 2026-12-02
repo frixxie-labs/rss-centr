@@ -8,7 +8,7 @@ const MAX_ERROR_BODY_CHARS: usize = 500;
 /// A failed request to the backend or another HTTP service.
 #[derive(Debug, Error)]
 pub(crate) enum HttpError {
-    #[error("failed to {action}: {source}")]
+    #[error("failed to {action}")]
     Send {
         action: String,
         source: reqwest::Error,
@@ -19,7 +19,7 @@ pub(crate) enum HttpError {
         status: StatusCode,
         body: String,
     },
-    #[error("failed to decode response to {action}: {source}")]
+    #[error("failed to decode response to {action}")]
     Decode {
         action: String,
         source: reqwest::Error,

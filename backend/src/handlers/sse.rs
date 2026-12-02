@@ -5,6 +5,7 @@ use axum::{
     http::HeaderMap,
     response::sse::{Event, Sse},
 };
+use rss_centr_core::error_chain::ErrorChain;
 use serde::Deserialize;
 use sqlx::PgPool;
 use tokio::sync::broadcast;
@@ -44,7 +45,7 @@ pub async fn stream_new_items(
         Some(id) => match read_feed_items_after_id(&pool, id, REPLAY_LIMIT).await {
             Ok(replay) => replay,
             Err(e) => {
-                warn!("failed to read replay items after Last-Event-ID={id}: {e:#}");
+                warn!(error = %ErrorChain(&e), "failed to read replay items after Last-Event-ID={id}");
                 FeedItemsAfterId {
                     items: Vec::new(),
                     skipped_older: false,
