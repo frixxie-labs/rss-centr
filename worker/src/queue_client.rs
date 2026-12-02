@@ -1,14 +1,13 @@
 use std::future::Future;
 use std::sync::Arc;
 
-use anyhow::Result;
 use rss_centr_core::feed_update_queue::{
     CompleteFeedUpdateRequest, CompleteFeedUpdateResult, DequeuedFeedUpdate,
     FailedFeedUpdateRequest, FailedFeedUpdateResult,
 };
 use tokio::sync::Notify;
 
-use crate::http_util::send_json;
+use crate::http_util::{HttpError, send_json};
 
 /// Backend feed update queue, abstracted so the runner can be tested.
 pub(crate) trait FeedQueue: Send + Sync + 'static {
@@ -16,19 +15,19 @@ pub(crate) trait FeedQueue: Send + Sync + 'static {
         &self,
         limit: u32,
         lease_seconds: u32,
-    ) -> impl Future<Output = Result<Vec<DequeuedFeedUpdate>>> + Send;
+    ) -> impl Future<Output = Result<Vec<DequeuedFeedUpdate>, HttpError>> + Send;
 
     fn complete(
         &self,
         feed_id: i64,
         request: CompleteFeedUpdateRequest,
-    ) -> impl Future<Output = Result<CompleteFeedUpdateResult>> + Send;
+    ) -> impl Future<Output = Result<CompleteFeedUpdateResult, HttpError>> + Send;
 
     fn failed(
         &self,
         feed_id: i64,
         request: FailedFeedUpdateRequest,
-    ) -> impl Future<Output = Result<FailedFeedUpdateResult>> + Send;
+    ) -> impl Future<Output = Result<FailedFeedUpdateResult, HttpError>> + Send;
 }
 
 #[derive(Clone)]
@@ -47,7 +46,11 @@ impl QueueClient {
 }
 
 impl FeedQueue for QueueClient {
-    async fn dequeue(&self, limit: u32, lease_seconds: u32) -> Result<Vec<DequeuedFeedUpdate>> {
+    async fn dequeue(
+        &self,
+        limit: u32,
+        lease_seconds: u32,
+    ) -> Result<Vec<DequeuedFeedUpdate>, HttpError> {
         let url = format!(
             "{}/internal/feed-update-queue/dequeue?limit={limit}&lease_seconds={lease_seconds}",
             self.base_url
@@ -59,7 +62,7 @@ impl FeedQueue for QueueClient {
         &self,
         feed_id: i64,
         request: CompleteFeedUpdateRequest,
-    ) -> Result<CompleteFeedUpdateResult> {
+    ) -> Result<CompleteFeedUpdateResult, HttpError> {
         let url = format!(
             "{}/internal/feed-update-queue/{feed_id}/complete",
             self.base_url
@@ -75,7 +78,7 @@ impl FeedQueue for QueueClient {
         &self,
         feed_id: i64,
         request: FailedFeedUpdateRequest,
-    ) -> Result<FailedFeedUpdateResult> {
+    ) -> Result<FailedFeedUpdateResult, HttpError> {
         let url = format!(
             "{}/internal/feed-update-queue/{feed_id}/failed",
             self.base_url
@@ -102,7 +105,11 @@ impl<Q> NotifyOnInsert<Q> {
 }
 
 impl<Q: FeedQueue> FeedQueue for NotifyOnInsert<Q> {
-    async fn dequeue(&self, limit: u32, lease_seconds: u32) -> Result<Vec<DequeuedFeedUpdate>> {
+    async fn dequeue(
+        &self,
+        limit: u32,
+        lease_seconds: u32,
+    ) -> Result<Vec<DequeuedFeedUpdate>, HttpError> {
         self.inner.dequeue(limit, lease_seconds).await
     }
 
@@ -110,7 +117,7 @@ impl<Q: FeedQueue> FeedQueue for NotifyOnInsert<Q> {
         &self,
         feed_id: i64,
         request: CompleteFeedUpdateRequest,
-    ) -> Result<CompleteFeedUpdateResult> {
+    ) -> Result<CompleteFeedUpdateResult, HttpError> {
         let result = self.inner.complete(feed_id, request).await?;
         if result.inserted_items > 0 {
             self.new_items.notify_one();
@@ -122,7 +129,7 @@ impl<Q: FeedQueue> FeedQueue for NotifyOnInsert<Q> {
         &self,
         feed_id: i64,
         request: FailedFeedUpdateRequest,
-    ) -> Result<FailedFeedUpdateResult> {
+    ) -> Result<FailedFeedUpdateResult, HttpError> {
         self.inner.failed(feed_id, request).await
     }
 }
@@ -140,7 +147,7 @@ mod tests {
     }
 
     impl FeedQueue for InsertingQueue {
-        async fn dequeue(&self, _: u32, _: u32) -> Result<Vec<DequeuedFeedUpdate>> {
+        async fn dequeue(&self, _: u32, _: u32) -> Result<Vec<DequeuedFeedUpdate>, HttpError> {
             Ok(Vec::new())
         }
 
@@ -148,7 +155,7 @@ mod tests {
             &self,
             _: i64,
             _: CompleteFeedUpdateRequest,
-        ) -> Result<CompleteFeedUpdateResult> {
+        ) -> Result<CompleteFeedUpdateResult, HttpError> {
             Ok(CompleteFeedUpdateResult {
                 inserted_items: self.inserted_items,
                 next_due_at: Utc::now(),
@@ -159,8 +166,8 @@ mod tests {
             &self,
             _: i64,
             _: FailedFeedUpdateRequest,
-        ) -> Result<FailedFeedUpdateResult> {
-            anyhow::bail!("unused")
+        ) -> Result<FailedFeedUpdateResult, HttpError> {
+            unreachable!("unused")
         }
     }
 

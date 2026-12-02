@@ -1,7 +1,16 @@
 use feed_rs::{model::Feed, parser};
 use quick_xml::{NsReader, events::Event, name::ResolveResult};
+use thiserror::Error;
 
-pub(crate) fn parse_feed(bytes: &[u8]) -> anyhow::Result<Feed> {
+#[derive(Debug, Error)]
+pub(crate) enum ParseError {
+    #[error(transparent)]
+    Feed(#[from] parser::ParseFeedError),
+    #[error("invalid XML: {0}")]
+    Xml(#[from] quick_xml::Error),
+}
+
+pub(crate) fn parse_feed(bytes: &[u8]) -> Result<Feed, ParseError> {
     match parser::parse(bytes) {
         Ok(feed) => Ok(feed),
         Err(parser::ParseFeedError::ParseError(parser::ParseErrorKind::MissingContent {
@@ -16,7 +25,7 @@ pub(crate) fn parse_feed(bytes: &[u8]) -> anyhow::Result<Feed> {
     }
 }
 
-fn without_empty_media_text(bytes: &[u8]) -> anyhow::Result<Vec<u8>> {
+fn without_empty_media_text(bytes: &[u8]) -> Result<Vec<u8>, ParseError> {
     let mut reader = NsReader::from_reader(bytes);
     let mut output = Vec::with_capacity(bytes.len());
     let mut copied_until = 0;

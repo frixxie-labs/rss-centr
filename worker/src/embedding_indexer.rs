@@ -2,18 +2,18 @@ use std::future::Future;
 use std::sync::Arc;
 use std::time::Duration;
 
-use anyhow::{Context, Result, anyhow};
 use metrics::counter;
 use rillfp::AsyncReaderResult;
 use rss_centr_core::ollama;
 use rss_centr_core::semantic::{
     ClaimEmbeddingsResponse, ItemEmbedding, StoreEmbeddingsRequest, StoreEmbeddingsResult,
 };
+use thiserror::Error;
 use tokio::sync::Notify;
 use tokio::time::sleep;
 use tracing::{info, warn};
 
-use crate::http_util::send_json;
+use crate::http_util::{HttpError, send_json};
 
 /// Maximum number of documents sent to Ollama in one request.
 const EMBED_BATCH_SIZE: usize = 16;
@@ -24,16 +24,30 @@ const LEASE_SECONDS: i64 = 600;
 const IDLE_SLEEP: Duration = Duration::from_secs(15 * 60);
 const RETRY_SLEEP: Duration = Duration::from_secs(60);
 
+/// Why an embedding batch failed.
+#[derive(Debug, Error)]
+pub(crate) enum IndexError {
+    #[error(transparent)]
+    Queue(#[from] HttpError),
+    #[error("failed to embed {count} items: {source}")]
+    Embed {
+        count: usize,
+        source: ollama::EmbedError,
+    },
+    #[error("embedder returned {actual} vectors for {expected} inputs")]
+    VectorCount { expected: usize, actual: usize },
+}
+
 pub(crate) trait EmbeddingQueue: Send + Sync {
     fn claim(
         &self,
         limit: i64,
         lease_seconds: i64,
-    ) -> impl Future<Output = Result<ClaimEmbeddingsResponse>> + Send;
+    ) -> impl Future<Output = Result<ClaimEmbeddingsResponse, HttpError>> + Send;
     fn store(
         &self,
         request: StoreEmbeddingsRequest,
-    ) -> impl Future<Output = Result<StoreEmbeddingsResult>> + Send;
+    ) -> impl Future<Output = Result<StoreEmbeddingsResult, HttpError>> + Send;
 }
 
 pub(crate) trait DocumentEmbedder: Send + Sync {
@@ -41,7 +55,7 @@ pub(crate) trait DocumentEmbedder: Send + Sync {
         &self,
         model: &str,
         inputs: &[String],
-    ) -> impl Future<Output = Result<Vec<Vec<f32>>>> + Send;
+    ) -> impl Future<Output = Result<Vec<Vec<f32>>, ollama::EmbedError>> + Send;
 }
 
 struct EmbeddingEnvironment<Q, E> {
@@ -54,9 +68,11 @@ struct EmbeddingEnvironment<Q, E> {
 fn run_once<Q: EmbeddingQueue + 'static, E: DocumentEmbedder + 'static>(
     limit: i64,
     lease_seconds: i64,
-) -> AsyncReaderResult<EmbeddingEnvironment<Q, E>, usize, anyhow::Error> {
+) -> AsyncReaderResult<EmbeddingEnvironment<Q, E>, usize, IndexError> {
     AsyncReaderResult::new(move |environment: &EmbeddingEnvironment<Q, E>| {
-        Box::pin(environment.queue.claim(limit, lease_seconds))
+        Box::pin(async move {
+            Ok::<_, IndexError>(environment.queue.claim(limit, lease_seconds).await?)
+        })
     })
     .and_then_async(|claimed, environment| {
         Box::pin(async move { embed_and_store(environment, &claimed).await })
@@ -66,7 +82,7 @@ fn run_once<Q: EmbeddingQueue + 'static, E: DocumentEmbedder + 'static>(
 async fn embed_and_store<Q: EmbeddingQueue, E: DocumentEmbedder>(
     environment: &EmbeddingEnvironment<Q, E>,
     claimed: &ClaimEmbeddingsResponse,
-) -> Result<usize> {
+) -> Result<usize, IndexError> {
     let count = claimed.jobs.len();
     if count == 0 {
         return Ok(0);
@@ -79,13 +95,15 @@ async fn embed_and_store<Q: EmbeddingQueue, E: DocumentEmbedder>(
             .embedder
             .embed(&claimed.model, &inputs)
             .await
-            .with_context(|| format!("failed to embed {} items", chunk.len()))?;
+            .map_err(|source| IndexError::Embed {
+                count: chunk.len(),
+                source,
+            })?;
         if vectors.len() != chunk.len() {
-            return Err(anyhow!(
-                "embedder returned {} vectors for {} inputs",
-                vectors.len(),
-                chunk.len()
-            ));
+            return Err(IndexError::VectorCount {
+                expected: chunk.len(),
+                actual: vectors.len(),
+            });
         }
         embeddings.extend(
             chunk
@@ -132,10 +150,7 @@ pub(crate) async fn run(
             Ok(0) => wait_for_new_items(&new_items, IDLE_SLEEP).await,
             Ok(count) => info!(count, "embedded feed items"),
             Err(err) => {
-                warn!(
-                    error = format!("{err:#}"),
-                    "embedding batch failed; retrying"
-                );
+                warn!(error = %err, "embedding batch failed; retrying");
                 sleep(RETRY_SLEEP).await;
             }
         }
@@ -154,7 +169,11 @@ struct HttpEmbeddingQueue {
 }
 
 impl EmbeddingQueue for HttpEmbeddingQueue {
-    async fn claim(&self, limit: i64, lease_seconds: i64) -> Result<ClaimEmbeddingsResponse> {
+    async fn claim(
+        &self,
+        limit: i64,
+        lease_seconds: i64,
+    ) -> Result<ClaimEmbeddingsResponse, HttpError> {
         let url = format!(
             "{}/internal/embeddings/claim?limit={limit}&lease_seconds={lease_seconds}",
             self.base_url
@@ -162,7 +181,10 @@ impl EmbeddingQueue for HttpEmbeddingQueue {
         send_json(self.http.post(url), "claim embedding jobs").await
     }
 
-    async fn store(&self, request: StoreEmbeddingsRequest) -> Result<StoreEmbeddingsResult> {
+    async fn store(
+        &self,
+        request: StoreEmbeddingsRequest,
+    ) -> Result<StoreEmbeddingsResult, HttpError> {
         let url = format!("{}/internal/embeddings", self.base_url);
         send_json(self.http.put(url).json(&request), "store embeddings").await
     }
@@ -174,8 +196,12 @@ struct OllamaEmbedder {
 }
 
 impl DocumentEmbedder for OllamaEmbedder {
-    async fn embed(&self, model: &str, inputs: &[String]) -> Result<Vec<Vec<f32>>> {
-        Ok(ollama::embed(&self.http, &self.ollama_url, model, inputs, None).await?)
+    async fn embed(
+        &self,
+        model: &str,
+        inputs: &[String],
+    ) -> Result<Vec<Vec<f32>>, ollama::EmbedError> {
+        ollama::embed(&self.http, &self.ollama_url, model, inputs, None).await
     }
 }
 
@@ -203,6 +229,14 @@ mod tests {
         assert_eq!(started.elapsed(), IDLE_SLEEP);
     }
 
+    fn unavailable(action: &str) -> HttpError {
+        HttpError::Status {
+            action: action.to_string(),
+            status: reqwest::StatusCode::SERVICE_UNAVAILABLE,
+            body: String::new(),
+        }
+    }
+
     #[derive(Default)]
     struct FakeQueue {
         jobs: Vec<EmbeddingJob>,
@@ -213,10 +247,14 @@ mod tests {
     }
 
     impl EmbeddingQueue for FakeQueue {
-        async fn claim(&self, limit: i64, lease: i64) -> Result<ClaimEmbeddingsResponse> {
+        async fn claim(
+            &self,
+            limit: i64,
+            lease: i64,
+        ) -> Result<ClaimEmbeddingsResponse, HttpError> {
             self.claims.lock().unwrap().push((limit, lease));
             if self.fail_claim {
-                anyhow::bail!("claim unavailable");
+                return Err(unavailable("claim embedding jobs"));
             }
             Ok(ClaimEmbeddingsResponse {
                 model: "m".to_string(),
@@ -224,9 +262,12 @@ mod tests {
             })
         }
 
-        async fn store(&self, request: StoreEmbeddingsRequest) -> Result<StoreEmbeddingsResult> {
+        async fn store(
+            &self,
+            request: StoreEmbeddingsRequest,
+        ) -> Result<StoreEmbeddingsResult, HttpError> {
             if self.fail_store {
-                anyhow::bail!("store unavailable");
+                return Err(unavailable("store embeddings"));
             }
             let stored = request.embeddings.len() as u64;
             self.stored.lock().unwrap().push(request);
@@ -245,14 +286,18 @@ mod tests {
     }
 
     impl DocumentEmbedder for FakeEmbedder {
-        async fn embed(&self, model: &str, inputs: &[String]) -> Result<Vec<Vec<f32>>> {
+        async fn embed(
+            &self,
+            model: &str,
+            inputs: &[String],
+        ) -> Result<Vec<Vec<f32>>, ollama::EmbedError> {
             assert_eq!(model, "m");
             if self.fail {
-                anyhow::bail!("ollama down");
+                return Err(ollama::EmbedError::Degenerate { index: 0 });
             }
             self.batches.lock().unwrap().push(inputs.len());
             if self.fail_on_batch == Some(self.batches.lock().unwrap().len()) {
-                anyhow::bail!("later batch failed");
+                return Err(ollama::EmbedError::Degenerate { index: 1 });
             }
             if let Some(release) = &self.release {
                 release.notified().await;
@@ -335,7 +380,13 @@ mod tests {
         };
         let environment = EmbeddingEnvironment { queue, embedder };
         let err = run_once(10, 60).run(&environment).await.unwrap_err();
-        assert!(err.to_string().contains("2 vectors for 3 inputs"));
+        assert!(matches!(
+            err,
+            IndexError::VectorCount {
+                expected: 3,
+                actual: 2
+            }
+        ));
         assert!(environment.queue.stored.lock().unwrap().is_empty());
     }
 
@@ -375,7 +426,7 @@ mod tests {
             embedder: FakeEmbedder::default(),
         };
         let error = run_once(10, 60).run(&environment).await.unwrap_err();
-        assert_eq!(error.to_string(), "claim unavailable");
+        assert!(matches!(error, IndexError::Queue(_)));
         assert!(environment.embedder.batches.lock().unwrap().is_empty());
         assert!(environment.queue.stored.lock().unwrap().is_empty());
     }
@@ -393,7 +444,7 @@ mod tests {
             },
         };
         let error = run_once(64, 60).run(&environment).await.unwrap_err();
-        assert!(format!("{error:#}").contains("later batch failed"));
+        assert!(matches!(error, IndexError::Embed { count: 16, .. }));
         assert_eq!(*environment.embedder.batches.lock().unwrap(), [16, 16]);
         assert!(environment.queue.stored.lock().unwrap().is_empty());
     }
@@ -409,7 +460,7 @@ mod tests {
             embedder: FakeEmbedder::default(),
         };
         let error = run_once(10, 60).run(&environment).await.unwrap_err();
-        assert_eq!(error.to_string(), "store unavailable");
+        assert!(matches!(error, IndexError::Queue(_)));
         assert_eq!(*environment.embedder.batches.lock().unwrap(), [3]);
         assert_eq!(*environment.queue.claims.lock().unwrap(), [(10, 60)]);
     }

@@ -1,7 +1,6 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use anyhow::Result;
 use metrics::gauge;
 use rillfp::{Logger, Writer};
 use rss_centr_core::feed_update_queue::{
@@ -14,7 +13,7 @@ use tracing::{error, info, warn};
 
 use crate::feed_fetcher::{FeedSource, FetchError, FetchOutcome};
 use crate::feed_mapper::{feed_title_and_site_url, feed_to_items};
-use crate::http_util::truncate_chars;
+use crate::http_util::{HttpError, truncate_chars};
 use crate::queue_client::FeedQueue;
 
 mod events;
@@ -31,7 +30,7 @@ pub(crate) struct RunnerConfig {
     pub(crate) idle_sleep: Duration,
 }
 
-type FeedTasks = JoinSet<(i64, Result<()>)>;
+type FeedTasks = JoinSet<(i64, Result<(), HttpError>)>;
 
 /// Dequeue one batch and process it to completion. Returns the number of
 /// feeds dequeued.
@@ -39,7 +38,7 @@ pub(crate) async fn run_once<Q: FeedQueue, S: FeedSource>(
     queue: Arc<Q>,
     source: Arc<S>,
     config: RunnerConfig,
-) -> Result<usize> {
+) -> Result<usize, HttpError> {
     let feeds = queue.dequeue(config.limit, config.lease_seconds).await?;
     gauge!("rss_centr_worker_dequeued_feeds").set(feeds.len() as f64);
     let count = feeds.len();
@@ -83,7 +82,7 @@ pub(crate) async fn run<Q: FeedQueue, S: FeedSource>(
                 }
                 Err(e) => {
                     warn!(
-                        error = format!("{e:#}"),
+                        error = %e,
                         "failed to dequeue feed updates; retrying after idle sleep"
                     );
                     next_poll = Instant::now() + config.idle_sleep;
@@ -123,10 +122,10 @@ fn spawn_feeds<Q: FeedQueue, S: FeedSource>(
     }
 }
 
-fn log_task_result(result: Result<(i64, Result<()>), tokio::task::JoinError>) {
+fn log_task_result(result: Result<(i64, Result<(), HttpError>), tokio::task::JoinError>) {
     match result {
         Ok((feed_id, Ok(()))) => info!(feed_id, "feed update task finished"),
-        Ok((feed_id, Err(e))) => warn!(feed_id, error = format!("{e:#}"), "feed update failed"),
+        Ok((feed_id, Err(e))) => warn!(feed_id, error = %e, "feed update failed"),
         Err(e) => error!(error = %e, "feed update task panicked"),
     }
 }
@@ -136,7 +135,7 @@ async fn process_feed(
     source: &impl FeedSource,
     feed: DequeuedFeedUpdate,
     logger: &(impl Logger<FeedEvent> + Sync),
-) -> Result<()> {
+) -> Result<(), HttpError> {
     let feed_id = feed.feed_id;
     let lease_token = feed.lease_token.clone();
 
@@ -168,7 +167,7 @@ async fn process_feed(
                     error!(
                         feed_id,
                         fetch_error = %fetch_error,
-                        fail_error = format!("{fail_error:#}"),
+                        fail_error = %fail_error,
                         "failed to record feed update failure"
                     );
                     return Err(fail_error);
@@ -233,7 +232,6 @@ mod tests {
     use std::sync::Mutex;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
-    use anyhow::anyhow;
     use chrono::Utc;
     use reqwest::StatusCode;
     use rss_centr_core::feed_update_queue::{CompleteFeedUpdateResult, FailedFeedUpdateResult};
@@ -280,7 +278,11 @@ mod tests {
     }
 
     impl FeedQueue for FakeQueue {
-        async fn dequeue(&self, limit: u32, _lease: u32) -> Result<Vec<DequeuedFeedUpdate>> {
+        async fn dequeue(
+            &self,
+            limit: u32,
+            _lease: u32,
+        ) -> Result<Vec<DequeuedFeedUpdate>, HttpError> {
             self.dequeue_limits.lock().unwrap().push(limit);
             Ok(self.batches.lock().unwrap().pop_front().unwrap_or_default())
         }
@@ -289,14 +291,18 @@ mod tests {
             &self,
             feed_id: i64,
             request: CompleteFeedUpdateRequest,
-        ) -> Result<CompleteFeedUpdateResult> {
+        ) -> Result<CompleteFeedUpdateResult, HttpError> {
             let inserted_items = request.items.len() as i64;
             self.completed.lock().unwrap().push((feed_id, request));
             if let Some(release) = &self.completion_release {
                 release.notified().await;
             }
             if self.fail_complete {
-                anyhow::bail!("completion unavailable");
+                return Err(HttpError::Status {
+                    action: "complete feed update".to_string(),
+                    status: reqwest::StatusCode::SERVICE_UNAVAILABLE,
+                    body: "completion unavailable".to_string(),
+                });
             }
             Ok(CompleteFeedUpdateResult {
                 inserted_items,
@@ -308,10 +314,14 @@ mod tests {
             &self,
             feed_id: i64,
             request: FailedFeedUpdateRequest,
-        ) -> Result<FailedFeedUpdateResult> {
+        ) -> Result<FailedFeedUpdateResult, HttpError> {
             self.failed.lock().unwrap().push((feed_id, request));
             if self.fail_failed {
-                anyhow::bail!("failure reporting unavailable");
+                return Err(HttpError::Status {
+                    action: "record feed update failure".to_string(),
+                    status: reqwest::StatusCode::SERVICE_UNAVAILABLE,
+                    body: "failure reporting unavailable".to_string(),
+                });
             }
             Ok(FailedFeedUpdateResult {
                 next_due_at: Utc::now(),
@@ -420,7 +430,10 @@ mod tests {
         })
         .await
         .unwrap_err();
-        assert_eq!(error.to_string(), "completion unavailable");
+        assert_eq!(
+            error.to_string(),
+            "complete feed update failed with status 503 Service Unavailable: completion unavailable"
+        );
         assert!(events.lock().unwrap().is_empty());
     }
 
@@ -504,7 +517,10 @@ mod tests {
 
     #[test]
     fn failure_request_truncates_long_errors() {
-        let error = FetchError::Other(anyhow!("x".repeat(MAX_FAILURE_ERROR_CHARS + 50)));
+        let error = FetchError::Body {
+            url: "x".repeat(MAX_FAILURE_ERROR_CHARS + 50),
+            source: crate::feed_fetcher::BodyError::TooLarge { max_bytes: 1 },
+        };
         let (request, events) = failure_request("t".to_string(), &error).into_parts();
         assert_eq!(events, [FeedEvent::Processed(ProcessingOutcome::Failed)]);
         assert_eq!(request.http_status, None);

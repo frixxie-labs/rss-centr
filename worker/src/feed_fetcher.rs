@@ -1,12 +1,13 @@
 use std::future::Future;
 
-use anyhow::{Context, Result, bail};
 use chrono::{DateTime, Utc};
 use feed_rs::model::Feed;
 use reqwest::{StatusCode, header};
 use rss_centr_core::feed_update_queue::DequeuedFeedUpdate;
+use thiserror::Error;
 use tokio::time::Instant;
 
+use crate::feed_parser::ParseError;
 use crate::telemetry::record_feed_fetch_duration;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -41,34 +42,48 @@ impl std::fmt::Display for FeedFetchFailure {
 
 impl std::error::Error for FeedFetchFailure {}
 
+/// Why reading a feed body failed.
+#[derive(Debug, Error)]
+pub(crate) enum BodyError {
+    #[error("feed body of {length} bytes exceeds the {max_bytes} byte limit")]
+    DeclaredTooLarge { length: u64, max_bytes: usize },
+    #[error("feed body exceeds the {max_bytes} byte limit")]
+    TooLarge { max_bytes: usize },
+    #[error(transparent)]
+    Read(#[from] reqwest::Error),
+}
+
 /// Why fetching a feed failed.
-#[derive(Debug)]
+#[derive(Debug, Error)]
 pub(crate) enum FetchError {
     /// The publisher refused the request. `source` is the HTTP error, unless
     /// the response had a success status (a bot challenge).
+    #[error("{failure}{}", source.as_ref().map(|source| format!(": {source}")).unwrap_or_default())]
     Rejected {
         failure: FeedFetchFailure,
         source: Option<reqwest::Error>,
     },
-    /// Transport, body or parse errors.
-    Other(anyhow::Error),
+    #[error("failed to fetch feed from {url}: {source}")]
+    Request { url: String, source: reqwest::Error },
+    #[error("failed to read response body from {url}: {source}")]
+    Body { url: String, source: BodyError },
+    #[error("failed to parse feed from {url}: {source}")]
+    Parse { url: String, source: ParseError },
 }
 
 impl FetchError {
     pub(crate) fn http_status(&self) -> Option<u16> {
         match self {
             Self::Rejected { failure, .. } => Some(failure.status.as_u16()),
-            Self::Other(error) => error
-                .downcast_ref::<reqwest::Error>()
-                .and_then(reqwest::Error::status)
-                .map(|status| status.as_u16()),
+            Self::Request { source, .. } => source.status().map(|status| status.as_u16()),
+            Self::Body { .. } | Self::Parse { .. } => None,
         }
     }
 
     pub(crate) fn retry_after(&self) -> Option<DateTime<Utc>> {
         match self {
             Self::Rejected { failure, .. } => failure.retry_after,
-            Self::Other(_) => None,
+            Self::Request { .. } | Self::Body { .. } | Self::Parse { .. } => None,
         }
     }
 
@@ -77,30 +92,6 @@ impl FetchError {
             self,
             Self::Rejected { failure, .. } if failure.reason == FetchFailureReason::BotProtection
         )
-    }
-}
-
-impl std::fmt::Display for FetchError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::Rejected {
-                failure,
-                source: Some(source),
-            } => write!(f, "{failure}: {source}"),
-            Self::Rejected {
-                failure,
-                source: None,
-            } => failure.fmt(f),
-            Self::Other(error) => write!(f, "{error:#}"),
-        }
-    }
-}
-
-impl std::error::Error for FetchError {}
-
-impl From<anyhow::Error> for FetchError {
-    fn from(error: anyhow::Error) -> Self {
-        Self::Other(error)
     }
 }
 
@@ -200,10 +191,10 @@ async fn fetch_feed_inner(
         request = request.header(header::IF_MODIFIED_SINCE, last_modified);
     }
 
-    let response = request
-        .send()
-        .await
-        .with_context(|| format!("failed to fetch feed from {}", feed.url))?;
+    let response = request.send().await.map_err(|source| FetchError::Request {
+        url: feed.url.clone(),
+        source,
+    })?;
 
     let etag = header_value_to_string(response.headers().get(header::ETAG));
     let last_modified = header_value_to_string(response.headers().get(header::LAST_MODIFIED));
@@ -226,9 +217,14 @@ async fn fetch_feed_inner(
 
     let bytes = read_body_limited(response, max_bytes)
         .await
-        .with_context(|| format!("failed to read response body from {}", feed.url))?;
-    let feed = crate::feed_parser::parse_feed(&bytes)
-        .with_context(|| format!("failed to parse feed from {}", feed.url))?;
+        .map_err(|source| FetchError::Body {
+            url: feed.url.clone(),
+            source,
+        })?;
+    let feed = crate::feed_parser::parse_feed(&bytes).map_err(|source| FetchError::Parse {
+        url: feed.url.clone(),
+        source,
+    })?;
 
     Ok(FetchOutcome::Fetched {
         feed: Box::new(feed),
@@ -278,16 +274,19 @@ fn is_bot_challenge(headers: &header::HeaderMap) -> bool {
     })
 }
 
-async fn read_body_limited(mut response: reqwest::Response, max_bytes: usize) -> Result<Vec<u8>> {
+async fn read_body_limited(
+    mut response: reqwest::Response,
+    max_bytes: usize,
+) -> Result<Vec<u8>, BodyError> {
     if let Some(length) = response.content_length()
         && length > max_bytes as u64
     {
-        bail!("feed body of {length} bytes exceeds the {max_bytes} byte limit");
+        return Err(BodyError::DeclaredTooLarge { length, max_bytes });
     }
     let mut body = Vec::new();
     while let Some(chunk) = response.chunk().await? {
         if body.len() + chunk.len() > max_bytes {
-            bail!("feed body exceeds the {max_bytes} byte limit");
+            return Err(BodyError::TooLarge { max_bytes });
         }
         body.extend_from_slice(&chunk);
     }
@@ -342,7 +341,7 @@ mod tests {
             .unwrap();
         let outcome = fetch_feed(&http, &feed, MAX_FEED_BYTES)
             .await
-            .unwrap_or_else(|error| panic!("{error:#}"));
+            .unwrap_or_else(|error| panic!("{error}"));
         match outcome {
             FetchOutcome::Fetched { feed, .. } => assert!(!feed.entries.is_empty()),
             FetchOutcome::NotModified { .. } => panic!("expected a fresh feed"),

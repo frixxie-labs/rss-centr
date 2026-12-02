@@ -13,7 +13,6 @@ use std::future::Future;
 use std::sync::Arc;
 use std::time::Duration;
 
-use anyhow::{Context, Result};
 use clap::Parser;
 use cli::Opts;
 use feed_fetcher::{HttpFeedSource, http_client_builder};
@@ -21,6 +20,7 @@ use metrics::counter;
 use metrics_exporter_prometheus::PrometheusBuilder;
 use queue_client::{NotifyOnInsert, QueueClient};
 use runner::RunnerConfig;
+use thiserror::Error;
 use tokio::sync::{Notify, watch};
 use tokio::task::JoinSet;
 use tokio::time::sleep;
@@ -31,8 +31,31 @@ const HTTP_TIMEOUT: Duration = Duration::from_secs(20);
 const OLLAMA_TIMEOUT: Duration = Duration::from_secs(120);
 const BACKGROUND_RESTART_DELAY: Duration = Duration::from_secs(5);
 
+#[derive(Debug, Error)]
+enum WorkerError {
+    #[error("failed to install tracing subscriber: {0}")]
+    Tracing(#[source] Box<dyn std::error::Error + Send + Sync>),
+    #[error("failed to install metrics recorder/exporter: {0}")]
+    Metrics(#[from] metrics_exporter_prometheus::BuildError),
+    #[error("failed to build {client} HTTP client: {source}")]
+    HttpClient {
+        client: &'static str,
+        source: reqwest::Error,
+    },
+    #[error("feed update batch failed: {0}")]
+    Batch(#[from] http_util::HttpError),
+}
+
+#[derive(Debug, Error)]
+enum SignalError {
+    #[error("failed to install SIGTERM handler: {0}")]
+    Terminate(#[source] std::io::Error),
+    #[error("failed to listen for Ctrl-C: {0}")]
+    CtrlC(#[source] std::io::Error),
+}
+
 #[tokio::main]
-async fn main() -> Result<()> {
+async fn main() -> Result<(), WorkerError> {
     let opts = Opts::parse();
     let filter = EnvFilter::try_from_default_env()
         .unwrap_or_else(|_| EnvFilter::new(opts.log_level.as_str().to_ascii_lowercase()));
@@ -41,19 +64,20 @@ async fn main() -> Result<()> {
         .json()
         .flatten_event(true)
         .try_init()
-        .map_err(|e| anyhow::anyhow!(e))
-        .context("failed to install tracing subscriber")?;
+        .map_err(WorkerError::Tracing)?;
 
     PrometheusBuilder::new()
         .with_http_listener(opts.metrics_host)
-        .install()
-        .context("failed to install metrics recorder/exporter")?;
+        .install()?;
     info!("Serving Prometheus metrics on {}", opts.metrics_host);
 
     let http = http_client_builder()
         .timeout(HTTP_TIMEOUT)
         .build()
-        .context("failed to build HTTP client")?;
+        .map_err(|source| WorkerError::HttpClient {
+            client: "backend",
+            source,
+        })?;
     let new_items = Arc::new(Notify::new());
     let queue = Arc::new(NotifyOnInsert::new(
         QueueClient::new(&opts.backend_url, http.clone()),
@@ -74,7 +98,10 @@ async fn main() -> Result<()> {
     let ollama_http = http_client_builder()
         .timeout(OLLAMA_TIMEOUT)
         .build()
-        .context("failed to build Ollama HTTP client")?;
+        .map_err(|source| WorkerError::HttpClient {
+            client: "Ollama",
+            source,
+        })?;
     let mut background = JoinSet::new();
     {
         let (backend_url, http) = (opts.backend_url.clone(), http.clone());
@@ -99,10 +126,7 @@ async fn main() -> Result<()> {
     tokio::spawn(async move {
         match shutdown_signal().await {
             Ok(()) => info!("shutdown signal received"),
-            Err(e) => error!(
-                error = format!("{e:#}"),
-                "failed to listen for shutdown signals"
-            ),
+            Err(e) => error!(error = %e, "failed to listen for shutdown signals"),
         }
         let _ = stop.send(true);
     });
@@ -131,21 +155,18 @@ where
     }
 }
 
-async fn shutdown_signal() -> Result<()> {
+async fn shutdown_signal() -> Result<(), SignalError> {
     #[cfg(unix)]
     {
         use tokio::signal::unix::{SignalKind, signal};
-        let mut terminate =
-            signal(SignalKind::terminate()).context("failed to install SIGTERM handler")?;
+        let mut terminate = signal(SignalKind::terminate()).map_err(SignalError::Terminate)?;
         tokio::select! {
-            result = tokio::signal::ctrl_c() => result.context("failed to listen for Ctrl-C"),
+            result = tokio::signal::ctrl_c() => result.map_err(SignalError::CtrlC),
             _ = terminate.recv() => Ok(()),
         }
     }
     #[cfg(not(unix))]
     {
-        tokio::signal::ctrl_c()
-            .await
-            .context("failed to listen for Ctrl-C")
+        tokio::signal::ctrl_c().await.map_err(SignalError::CtrlC)
     }
 }

@@ -1,38 +1,63 @@
-use anyhow::{Context, Result, bail};
-use reqwest::{RequestBuilder, Response};
+use reqwest::{RequestBuilder, Response, StatusCode};
 use serde::de::DeserializeOwned;
+use thiserror::Error;
 
 /// Longest part of an error response body kept in error messages.
 const MAX_ERROR_BODY_CHARS: usize = 500;
 
+/// A failed request to the backend or another HTTP service.
+#[derive(Debug, Error)]
+pub(crate) enum HttpError {
+    #[error("failed to {action}: {source}")]
+    Send {
+        action: String,
+        source: reqwest::Error,
+    },
+    #[error("{action} failed with status {status}: {body}")]
+    Status {
+        action: String,
+        status: StatusCode,
+        body: String,
+    },
+    #[error("failed to decode response to {action}: {source}")]
+    Decode {
+        action: String,
+        source: reqwest::Error,
+    },
+}
+
 /// Sends `request`, turning transport failures and non-2xx responses into
 /// errors. Error responses include (a prefix of) the response body.
-pub(crate) async fn send(request: RequestBuilder, action: &str) -> Result<Response> {
-    let response = request
-        .send()
-        .await
-        .with_context(|| format!("failed to {action}"))?;
+pub(crate) async fn send(request: RequestBuilder, action: &str) -> Result<Response, HttpError> {
+    let response = request.send().await.map_err(|source| HttpError::Send {
+        action: action.to_string(),
+        source,
+    })?;
     let status = response.status();
     if status.is_success() {
         return Ok(response);
     }
     let body = response.text().await.unwrap_or_default();
-    bail!(
-        "{action} failed with status {status}: {}",
-        truncate_chars(&body, MAX_ERROR_BODY_CHARS)
-    )
+    Err(HttpError::Status {
+        action: action.to_string(),
+        status,
+        body: truncate_chars(&body, MAX_ERROR_BODY_CHARS).to_string(),
+    })
 }
 
 /// Like [`send`], then decodes the JSON response body.
 pub(crate) async fn send_json<T: DeserializeOwned>(
     request: RequestBuilder,
     action: &str,
-) -> Result<T> {
+) -> Result<T, HttpError> {
     send(request, action)
         .await?
         .json()
         .await
-        .with_context(|| format!("failed to decode response to {action}"))
+        .map_err(|source| HttpError::Decode {
+            action: action.to_string(),
+            source,
+        })
 }
 
 pub(crate) fn truncate_chars(text: &str, max_chars: usize) -> &str {

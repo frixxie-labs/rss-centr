@@ -1,12 +1,11 @@
 use std::time::Duration;
 
-use anyhow::Result;
 use chrono::{DateTime, Utc};
 use rss_centr_core::summary_refresh::SummaryRefreshResponse;
 use tokio::time::sleep;
 use tracing::{info, warn};
 
-use crate::http_util::send;
+use crate::http_util::{HttpError, send};
 
 // PostgreSQL owns the hourly schedule; workers sleep until the backend says
 // the next refresh is due, bounded so missed schedule changes are picked up.
@@ -34,10 +33,7 @@ pub(crate) async fn run(backend_url: String, http: reqwest::Client) {
                 delay
             }
             Err(err) => {
-                warn!(
-                    error = format!("{err:#}"),
-                    "daily news summary refresh failed; retrying"
-                );
+                warn!(error = %err, "daily news summary refresh failed; retrying");
                 RETRY_INTERVAL
             }
         };
@@ -56,7 +52,7 @@ fn next_refresh_delay(next_due_at: Option<DateTime<Utc>>, now: DateTime<Utc>) ->
 }
 
 /// Returns the next due time, or `None` if the backend did not report one.
-async fn refresh(http: &reqwest::Client, url: &str) -> Result<Option<DateTime<Utc>>> {
+async fn refresh(http: &reqwest::Client, url: &str) -> Result<Option<DateTime<Utc>>, HttpError> {
     let response = send(
         http.post(url).timeout(REQUEST_TIMEOUT),
         "refresh daily news summary",
